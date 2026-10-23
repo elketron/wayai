@@ -83,7 +83,13 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let shutdown = CancellationToken::new();
-    let server = tokio::spawn(wayai_mcp::serve(sink, listener, shutdown.clone()));
+    let annotations = Arc::new(wayai_core::AnnotationStore::default());
+    let server = tokio::spawn(wayai_mcp::serve(
+        sink,
+        annotations,
+        listener,
+        shutdown.clone(),
+    ));
     let transport = StreamableHttpClientTransport::from_uri(url);
     let client = ClientConfig::default().serve(transport).await.unwrap();
 
@@ -96,6 +102,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         .collect();
     tools.sort();
     let expected = [
+        "annotations",
         "click",
         "double_click",
         "drag",
@@ -175,7 +182,13 @@ async fn wait_for_change_sees_an_app_appear_and_times_out_on_a_still_screen() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let shutdown = CancellationToken::new();
-    let server = tokio::spawn(wayai_mcp::serve(sink, listener, shutdown.clone()));
+    let annotations = Arc::new(wayai_core::AnnotationStore::default());
+    let server = tokio::spawn(wayai_mcp::serve(
+        sink,
+        annotations,
+        listener,
+        shutdown.clone(),
+    ));
     let transport = StreamableHttpClientTransport::from_uri(url);
     let client = ClientConfig::default().serve(transport).await.unwrap();
 

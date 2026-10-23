@@ -1,7 +1,9 @@
 //! What the tools report back, shaped for an LLM reader.
 
+use std::time::SystemTime;
+
 use serde::Serialize;
-use wayai_core::{AppInfo, AppLogs, AppStatus};
+use wayai_core::{Annotation, AnnotationBatch, AppInfo, AppLogs, AppStatus};
 
 #[derive(Debug, Serialize)]
 pub struct AppView {
@@ -62,4 +64,100 @@ pub fn logs_text(logs: &AppLogs, lines: usize) -> String {
         stdout = logs.stdout,
         stderr = logs.stderr,
     )
+}
+
+#[derive(Debug, Serialize)]
+pub struct BatchView {
+    pub batch: u32,
+    pub seconds_ago: u64,
+    /// The app that was visible when the user sent the batch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<u32>,
+    /// Size of the frame the user drew on; coordinates are pixels of that frame.
+    pub frame: String,
+    pub annotations: Vec<AnnotationView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnnotationView {
+    Pen {
+        points: Vec<[u32; 2]>,
+    },
+    Arrow {
+        from: [u32; 2],
+        to: [u32; 2],
+    },
+    Box {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    Highlight {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    Comment {
+        x: u32,
+        y: u32,
+        text: String,
+    },
+}
+
+pub fn batch_view(batch: &AnnotationBatch) -> BatchView {
+    let seconds_ago = SystemTime::now()
+        .duration_since(batch.sent_at)
+        .map_or(0, |age| age.as_secs());
+    BatchView {
+        batch: batch.id,
+        seconds_ago,
+        app: batch.app.map(wayai_core::AppId::get),
+        frame: batch.frame.resolution().to_string(),
+        annotations: batch.annotations.iter().map(annotation_view).collect(),
+    }
+}
+
+fn annotation_view(annotation: &Annotation) -> AnnotationView {
+    let xy = |p: wayai_core::ScreenPoint| [p.x(), p.y()];
+    match annotation {
+        Annotation::Pen { points } => AnnotationView::Pen {
+            points: points.iter().copied().map(xy).collect(),
+        },
+        Annotation::Arrow { from, to } => AnnotationView::Arrow {
+            from: xy(*from),
+            to: xy(*to),
+        },
+        Annotation::Box { region } => {
+            let (x, y, width, height) = rect(*region);
+            AnnotationView::Box {
+                x,
+                y,
+                width,
+                height,
+            }
+        }
+        Annotation::Highlight { region } => {
+            let (x, y, width, height) = rect(*region);
+            AnnotationView::Highlight {
+                x,
+                y,
+                width,
+                height,
+            }
+        }
+        Annotation::Comment { at, text } => AnnotationView::Comment {
+            x: at.x(),
+            y: at.y(),
+            text: text.clone(),
+        },
+    }
+}
+
+fn rect(region: wayai_core::Region) -> (u32, u32, u32, u32) {
+    let origin = region.origin();
+    let size = region.size();
+    (origin.x(), origin.y(), size.width(), size.height())
 }

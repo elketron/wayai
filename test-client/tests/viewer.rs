@@ -20,7 +20,8 @@ async fn serve_viewer(sink: Arc<dyn CommandSink>) -> std::net::SocketAddr {
     let address = listener
         .local_addr()
         .expect("a bound listener has an address");
-    let app = wayai_viewer::router(sink, true);
+    let store = Arc::new(wayai_core::AnnotationStore::default());
+    let app = wayai_viewer::router(sink, store, true);
     tokio::spawn(async move { axum::serve(listener, app).await });
     address
 }
@@ -44,7 +45,8 @@ where
             .expect("the stream stays open")
             .expect("the stream has no errors");
         if let Message::Binary(frame) = message {
-            return frame.to_vec();
+            // The first 8 bytes are the frame's sequence number.
+            return frame[8..].to_vec();
         }
     }
 }

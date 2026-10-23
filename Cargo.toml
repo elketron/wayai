@@ -15,7 +15,7 @@ wayai-mcp = { path = "crates/wayai-mcp" }
 wayai-viewer = { path = "crates/wayai-viewer" }
 
 anyhow = "1.0.104"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
 jpeg-decoder = "0.3.2"

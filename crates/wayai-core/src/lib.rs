@@ -2,6 +2,8 @@
 //!
 //! Depends on neither smithay nor tokio, so both sides can use it freely.
 
+mod annotation;
+mod annotation_store;
 mod app;
 mod app_id;
 mod command;
@@ -9,13 +11,17 @@ mod command_sink;
 mod error;
 mod input;
 mod key_combo;
+mod raster;
 mod region;
 mod request;
 mod resolution;
 mod scale;
 mod screen_point;
 mod screenshot;
+mod stored_batch;
 
+pub use annotation::{Annotation, AnnotationBatch};
+pub use annotation_store::AnnotationStore;
 pub use app::{AppInfo, AppLogs, AppStatus, LaunchSpec};
 pub use app_id::AppId;
 pub use command::{Command, Reply};

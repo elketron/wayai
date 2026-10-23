@@ -36,9 +36,16 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   types. `wayai-core` is the contract between them.
 - **MCP transport:** streamable HTTP, bound to localhost by default.
 - **Viewer:** `/view` on the same address streams the screen to a browser over a WebSocket
-  (JPEG frames, ~10 fps, only while someone watches and only when the screen changed). It
-  shows what agent screenshots show; viewer chrome lives only in the page. View-only for
-  now. On loopback, MCP and viewer both refuse non-loopback `Host` headers.
+  (JPEG frames prefixed with a sequence number, ~10 fps, only while someone watches and
+  only when the screen changed). It shows what agent screenshots show; viewer chrome lives
+  only in the page. On loopback, MCP and viewer both refuse non-loopback `Host` headers.
+- **Annotations:** the person draws in the viewer page (pen, arrow, box, highlight,
+  comment; the laser pointer is never sent) on a frozen frame and sends a batch to
+  `POST /view/annotations`. Batches live in a shared `AnnotationStore` (history of 50) with
+  the frame they were drawn on and the app visible at send time. Every MCP tool result
+  notes unread batches; the `annotations` tool returns them (JSON + the frame with markup
+  drawn in) and marks them read; screenshots draw unread markup unless
+  `annotations: false`. Comment text is data only; screenshots show a ring marker.
 - **Renderer (v1):** smithay's Pixman software renderer, headless. Screenshots are read from
   the compositor's own framebuffer. GPU/GLES is v2.
 - **Output:** one virtual output, default 1280x800 (`--resolution`). `launch` can give an app
@@ -94,7 +101,8 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 
 `screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
 `type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
-`wait_for_change`; from v2: `switch_to`, and `launch` with `resolution` or `background`.
+`wait_for_change`; from v2: `switch_to`, `annotations`, and `launch` with `resolution` or
+`background`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

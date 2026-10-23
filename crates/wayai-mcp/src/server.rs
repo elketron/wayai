@@ -4,18 +4,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolRequestParams, CallToolResponse};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use wayai_core::{
-    AppId, Command, CommandError, CommandSink, InputAction, KeyCombo, LaunchSpec, MouseButton,
-    Region, Resolution, Scale, ScreenPoint, request,
+    AnnotationStore, AppId, Command, CommandError, CommandSink, InputAction, KeyCombo, LaunchSpec,
+    MouseButton, Region, Resolution, Scale, ScreenPoint, request,
 };
 
 use crate::image;
 use crate::params::{
-    AppIdParams, ButtonParam, ClickParams, DragParams, KeyParams, LaunchParams, LogsParams,
-    PointParams, ScreenshotParams, ScrollParams, TypeTextParams, WaitForChangeParams, WaitParams,
+    AnnotationsParams, AppIdParams, ButtonParam, ClickParams, DragParams, KeyParams, LaunchParams,
+    LogsParams, PointParams, ScreenshotParams, ScrollParams, TypeTextParams, WaitForChangeParams,
+    WaitParams,
 };
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
@@ -41,20 +45,26 @@ background); switch_to brings an app back to the front. When an effect takes tim
 loading), use wait_for_change before the screenshot instead of guessing a delay. If an app crashes or misbehaves, read its logs. Launching \
 another app puts it on top; when the top app exits, the one below is shown again.
 
+A person may watch in the viewer and draw annotations for you. When a tool result says \
+annotations are waiting, call `annotations` to read them; screenshots show unread markup in \
+red unless you pass annotations: false.
+
 Your pointer and keyboard exist only inside wayai and never touch the host machine.";
 
 /// The MCP tools. One instance per MCP session; all share the compositor.
 #[derive(Clone)]
 pub struct WayaiServer {
     sink: Arc<dyn CommandSink>,
+    annotations: Arc<AnnotationStore>,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl WayaiServer {
-    pub fn new(sink: Arc<dyn CommandSink>) -> Self {
+    pub fn new(sink: Arc<dyn CommandSink>, annotations: Arc<AnnotationStore>) -> Self {
         Self {
             sink,
+            annotations,
             tool_router: Self::tool_router(),
         }
     }
@@ -78,6 +88,12 @@ impl WayaiServer {
             Ok(shot) => shot,
             Err(err) => return failure(err),
         };
+        let markup = if params.annotations.unwrap_or(true) {
+            self.annotations.unread_markup()
+        } else {
+            Vec::new()
+        };
+        let shot = shot.annotated(&markup);
         let shot = match region.map(|region| shot.crop(region)).transpose() {
             Ok(cropped) => cropped.unwrap_or(shot),
             Err(err) => return failure(err),
@@ -85,7 +101,10 @@ impl WayaiServer {
         let shot = shot.downscale(scale);
         let png = image::png_base64(&shot)
             .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
-        let note = screenshot_note(shot.resolution(), scale, region);
+        let mut note = screenshot_note(shot.resolution(), scale, region);
+        if !markup.is_empty() {
+            note.push_str(" The user's unread annotations are drawn on it in red.");
+        }
         Ok(CallToolResult::success(vec![
             ContentBlock::image(png, "image/png"),
             ContentBlock::text(note),
@@ -282,6 +301,33 @@ impl WayaiServer {
         }
     }
 
+    #[tool(
+        description = "Annotations the user drew in the viewer and sent to you: boxes, \
+                       arrows, pen strokes, highlights and comments, each batch with the \
+                       frame it was drawn on (markup in red). By default returns only unread \
+                       batches and marks them read."
+    )]
+    async fn annotations(&self, Parameters(params): Parameters<AnnotationsParams>) -> ToolResult {
+        let batches = match params.history {
+            Some(count) => self.annotations.recent(count),
+            None => self.annotations.take_unread(),
+        };
+        if batches.is_empty() {
+            return text("No unread annotations.");
+        }
+        let mut content = Vec::new();
+        for batch in &batches {
+            let view = serde_json::to_string_pretty(&views::batch_view(batch))
+                .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+            let frame = batch.frame.annotated(&batch.annotations);
+            let png = image::png_base64(&frame)
+                .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+            content.push(ContentBlock::text(view));
+            content.push(ContentBlock::image(png, "image/png"));
+        }
+        Ok(CallToolResult::success(content))
+    }
+
     async fn input(&self, action: InputAction, done: String) -> ToolResult {
         match request(self.sink.as_ref(), |reply| Command::Input(action, reply)).await {
             Ok(()) => text(done),
@@ -292,11 +338,40 @@ impl WayaiServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for WayaiServer {
+    /// Runs the tool, then tells the agent about annotations it has not read yet.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tool = request.name.clone();
+        let context = ToolCallContext::new(self, request, context);
+        let mut response = self.tool_router.call(context).await?;
+        let unread = self.annotations.unread_ids();
+        if tool != "annotations"
+            && !unread.is_empty()
+            && let CallToolResponse::Complete(result) = &mut response
+        {
+            result
+                .content
+                .push(ContentBlock::text(unread_note(&unread)));
+        }
+        Ok(response)
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("wayai", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
+}
+
+fn unread_note(unread: &[u32]) -> String {
+    let ids: Vec<String> = unread.iter().map(|id| format!("#{id}")).collect();
+    format!(
+        "The user sent annotation batch(es) {} in the viewer. Call `annotations` to read them.",
+        ids.join(", ")
+    )
 }
 
 fn app_result(info: Result<wayai_core::AppInfo, CommandError>) -> ToolResult {

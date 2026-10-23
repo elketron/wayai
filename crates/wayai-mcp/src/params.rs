@@ -32,6 +32,9 @@ pub struct ScreenshotParams {
     /// Only return this part of the screen. Image coordinates are then relative to the
     /// region's top-left corner: add x and y before clicking.
     pub region: Option<RegionParam>,
+    /// Draw the user's unread annotations over the screen (default true). Pass false for a
+    /// clean screenshot.
+    pub annotations: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -138,4 +141,10 @@ pub struct WaitForChangeParams {
     /// Pixels that must differ to count as a change (default 50). Small changes such as a
     /// blinking text cursor stay below it; raise it to ignore bigger animations.
     pub min_changed_pixels: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnnotationsParams {
+    /// Return the last N batches, read or not, instead of only the unread ones.
+    pub history: Option<usize>,
 }

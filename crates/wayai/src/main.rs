@@ -8,7 +8,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use wayai_compositor::CompositorConfig;
-use wayai_core::{CommandSink, Resolution};
+use wayai_core::{AnnotationStore, CommandSink, Resolution};
 
 /// A Wayland compositor operated by an LLM over MCP.
 #[derive(Debug, Parser)]
@@ -72,8 +72,14 @@ async fn serve(
     if !loopback_only {
         tracing::warn!(%address, "MCP and viewer are reachable from the network");
     }
-    let app = wayai_mcp::router(Arc::clone(&sink), loopback_only, &shutdown)
-        .merge(wayai_viewer::router(sink, loopback_only));
+    let annotations = Arc::new(AnnotationStore::default());
+    let app = wayai_mcp::router(
+        Arc::clone(&sink),
+        Arc::clone(&annotations),
+        loopback_only,
+        &shutdown,
+    )
+    .merge(wayai_viewer::router(sink, annotations, loopback_only));
     tracing::info!(
         mcp = %format!("http://{address}/mcp"),
         viewer = %format!("http://{address}/view"),

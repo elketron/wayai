@@ -5,7 +5,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use wayai_core::CommandSink;
+use wayai_core::{AnnotationStore, CommandSink};
 
 use crate::WayaiServer;
 
@@ -14,6 +14,7 @@ use crate::WayaiServer;
 /// cancelled.
 pub fn router(
     sink: Arc<dyn CommandSink>,
+    annotations: Arc<AnnotationStore>,
     loopback_only: bool,
     shutdown: &CancellationToken,
 ) -> Router {
@@ -24,7 +25,12 @@ pub fn router(
     }
     let service: StreamableHttpService<WayaiServer, LocalSessionManager> =
         StreamableHttpService::new(
-            move || Ok(WayaiServer::new(Arc::clone(&sink))),
+            move || {
+                Ok(WayaiServer::new(
+                    Arc::clone(&sink),
+                    Arc::clone(&annotations),
+                ))
+            },
             Arc::default(),
             config,
         );
@@ -37,11 +43,12 @@ pub fn router(
 /// Returns an error if the listener's address cannot be read or the HTTP server fails.
 pub async fn serve(
     sink: Arc<dyn CommandSink>,
+    annotations: Arc<AnnotationStore>,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let loopback_only = listener.local_addr()?.ip().is_loopback();
-    let app = router(sink, loopback_only, &shutdown);
+    let app = router(sink, annotations, loopback_only, &shutdown);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown.cancelled_owned())
         .await?;

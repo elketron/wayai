@@ -1,56 +1,282 @@
-//! The viewer page: one image, refreshed from the WebSocket stream.
+//! The viewer page: the live screen, plus a canvas for annotating it. Drawing freezes the
+//! picture on the frame being annotated until the batch is sent or cleared. The laser
+//! pointer is only for people watching; it is never sent.
 
-pub const HTML: &str = r#"<!doctype html>
+pub const HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wayai viewer</title>
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --ink: #e62828; --bar: #1b1b1b; --line: #333; }
   html, body { margin: 0; height: 100%; background: #111; color: #bbb;
     font: 13px system-ui, sans-serif; }
   body { display: flex; flex-direction: column; }
-  header { padding: 6px 12px; display: flex; gap: 12px; align-items: center; }
+  header { padding: 6px 12px; display: flex; gap: 8px; align-items: center;
+    flex-wrap: wrap; background: var(--bar); border-bottom: 1px solid var(--line); }
   #dot { width: 8px; height: 8px; border-radius: 50%; background: #a33; }
   #dot.live { background: #3a3; }
+  #status { min-width: 12em; }
+  .tools { display: flex; gap: 4px; flex-wrap: wrap; }
+  button { background: #262626; color: #ddd; border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #4a2020; border-color: var(--ink); }
+  button:disabled { opacity: .4; cursor: default; }
+  #send { background: #1f3d24; border-color: #3a6; }
   main { flex: 1; min-height: 0; display: flex; align-items: center;
-    justify-content: center; padding: 0 12px 12px; }
-  img { max-width: 100%; max-height: 100%; image-rendering: auto;
-    box-shadow: 0 0 0 1px #333; }
+    justify-content: center; padding: 12px; }
+  #stage { position: relative; max-width: 100%; max-height: 100%; }
+  #screen { display: block; max-width: 100%; max-height: calc(100vh - 80px);
+    box-shadow: 0 0 0 1px var(--line); }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%;
+    touch-action: none; cursor: crosshair; }
 </style>
 </head>
 <body>
-<header><span id="dot"></span><span id="status">connecting…</span></header>
-<main><img id="screen" alt="wayai screen"></main>
+<header>
+  <span id="dot"></span><span id="status">connecting…</span>
+  <div class="tools" role="toolbar" aria-label="Annotation tools">
+    <button data-tool="pen" aria-pressed="true">Pen</button>
+    <button data-tool="arrow" aria-pressed="false">Arrow</button>
+    <button data-tool="box" aria-pressed="false">Box</button>
+    <button data-tool="highlight" aria-pressed="false">Highlight</button>
+    <button data-tool="comment" aria-pressed="false">Comment</button>
+    <button data-tool="laser" aria-pressed="false">Laser</button>
+  </div>
+  <div class="tools">
+    <button id="undo" disabled>Undo</button>
+    <button id="clear" disabled>Clear</button>
+    <button id="send" disabled>Send to agent</button>
+  </div>
+</header>
+<main><div id="stage">
+  <img id="screen" alt="wayai screen">
+  <canvas id="overlay"></canvas>
+</div></main>
 <script>
 const screen = document.getElementById("screen");
+const overlay = document.getElementById("overlay");
+const ctx = overlay.getContext("2d");
 const statusText = document.getElementById("status");
 const dot = document.getElementById("dot");
-let url = null;
+const undoButton = document.getElementById("undo");
+const clearButton = document.getElementById("clear");
+const sendButton = document.getElementById("send");
+
+let tool = "pen";
+let marks = [];          // finished annotations, in output pixels
+let draft = null;        // the annotation being drawn
+let laser = [];          // recent laser points {x, y, t}; never sent
+let shownSeq = 0;        // frame on screen
+let frozenSeq = null;    // frame being annotated, while marks exist
+let latest = null;       // newest frame received while frozen
+let objectUrl = null;
+
+// --- stream ---------------------------------------------------------------
+function show(seq, blob) {
+  const next = URL.createObjectURL(blob);
+  screen.onload = () => { sizeOverlay(); updateStatus(); };
+  screen.src = next;
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
+  objectUrl = next;
+  shownSeq = seq;
+}
+
+async function onFrame(data) {
+  const buffer = await data.arrayBuffer();
+  const seq = Number(new DataView(buffer).getBigUint64(0));
+  const blob = new Blob([buffer.slice(8)], { type: "image/jpeg" });
+  if (frozenSeq !== null) { latest = { seq, blob }; updateStatus(); return; }
+  show(seq, blob);
+}
 
 function connect() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${scheme}://${location.host}/view/ws`);
   socket.binaryType = "blob";
-  socket.onopen = () => { dot.className = "live"; statusText.textContent = "live"; };
-  socket.onmessage = (event) => {
-    const next = URL.createObjectURL(event.data);
-    screen.onload = () => {
-      statusText.textContent = `live · ${screen.naturalWidth}×${screen.naturalHeight}`;
-    };
-    screen.src = next;
-    if (url) URL.revokeObjectURL(url);
-    url = next;
-  };
+  socket.onopen = () => { dot.className = "live"; updateStatus(); };
+  socket.onmessage = (event) => onFrame(event.data);
   socket.onclose = () => {
     dot.className = "";
     statusText.textContent = "disconnected, retrying…";
     setTimeout(connect, 1000);
   };
 }
+
+function updateStatus(note) {
+  const size = screen.naturalWidth ? `${screen.naturalWidth}×${screen.naturalHeight}` : "";
+  const frozen = frozenSeq !== null ? " · paused while annotating" : "";
+  statusText.textContent = note ?? `live · ${size}${frozen}`;
+}
+
+// --- drawing --------------------------------------------------------------
+function sizeOverlay() {
+  overlay.width = screen.naturalWidth;
+  overlay.height = screen.naturalHeight;
+  redraw();
+}
+
+/** Pointer position in output pixels, clamped to the frame. */
+function at(event) {
+  const rect = overlay.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * overlay.width / rect.width;
+  const y = (event.clientY - rect.top) * overlay.height / rect.height;
+  const clamp = (v, max) => Math.max(0, Math.min(max - 1, Math.round(v)));
+  return [clamp(x, overlay.width), clamp(y, overlay.height)];
+}
+
+function rect(a, b) {
+  const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+  return { x, y, width: Math.abs(a[0] - b[0]) + 1, height: Math.abs(a[1] - b[1]) + 1 };
+}
+
+function freeze() {
+  if (frozenSeq === null) { frozenSeq = shownSeq; updateStatus(); }
+}
+
+function unfreeze() {
+  frozenSeq = null;
+  if (latest) { show(latest.seq, latest.blob); latest = null; }
+  updateStatus();
+}
+
+overlay.addEventListener("pointerdown", (event) => {
+  if (!screen.naturalWidth) return;
+  overlay.setPointerCapture(event.pointerId);
+  const p = at(event);
+  if (tool === "laser") { laser.push({ x: p[0], y: p[1], t: performance.now() }); return; }
+  freeze();
+  if (tool === "comment") {
+    const text = prompt("Comment for the agent");
+    if (text) { marks.push({ kind: "comment", x: p[0], y: p[1], text }); }
+    if (!marks.length) unfreeze();
+    changed();
+    return;
+  }
+  draft = tool === "pen" ? { kind: "pen", points: [p] } : { kind: tool, start: p, end: p };
+  redraw();
+});
+
+overlay.addEventListener("pointermove", (event) => {
+  const p = at(event);
+  if (tool === "laser" && event.buttons) {
+    laser.push({ x: p[0], y: p[1], t: performance.now() });
+    return;
+  }
+  if (!draft) return;
+  if (draft.kind === "pen") draft.points.push(p); else draft.end = p;
+  redraw();
+});
+
+overlay.addEventListener("pointerup", () => {
+  if (!draft) return;
+  marks.push(finish(draft));
+  draft = null;
+  changed();
+});
+
+function finish(d) {
+  if (d.kind === "pen") return { kind: "pen", points: d.points };
+  if (d.kind === "arrow") return { kind: "arrow", from: d.start, to: d.end };
+  return { kind: d.kind, ...rect(d.start, d.end) };
+}
+
+function changed() {
+  undoButton.disabled = clearButton.disabled = sendButton.disabled = !marks.length;
+  sendButton.textContent = marks.length ? `Send to agent (${marks.length})` : "Send to agent";
+  redraw();
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  const all = draft ? [...marks, finish(draft)] : marks;
+  all.forEach((mark, i) => drawMark(mark, i));
+  drawLaser();
+}
+
+function drawMark(mark, index) {
+  ctx.lineWidth = 3; ctx.strokeStyle = "#e62828"; ctx.fillStyle = "#e62828";
+  ctx.lineCap = ctx.lineJoin = "round";
+  if (mark.kind === "pen") {
+    ctx.beginPath();
+    mark.points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+  } else if (mark.kind === "arrow") {
+    const [x1, y1] = mark.from, [x2, y2] = mark.to;
+    const angle = Math.atan2(y1 - y2, x1 - x2);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    for (const side of [-0.44, 0.44]) {
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 + 14 * Math.cos(angle + side), y2 + 14 * Math.sin(angle + side));
+    }
+    ctx.stroke();
+  } else if (mark.kind === "box") {
+    ctx.strokeRect(mark.x + 0.5, mark.y + 0.5, mark.width - 1, mark.height - 1);
+  } else if (mark.kind === "highlight") {
+    ctx.fillStyle = "rgba(255, 220, 0, 0.35)";
+    ctx.fillRect(mark.x, mark.y, mark.width, mark.height);
+  } else if (mark.kind === "comment") {
+    ctx.beginPath(); ctx.arc(mark.x, mark.y, 9, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = "bold 13px system-ui, sans-serif";
+    const label = `${index + 1}. ${mark.text}`;
+    const width = ctx.measureText(label).width + 10;
+    ctx.fillStyle = "rgba(20, 20, 20, 0.85)";
+    ctx.fillRect(mark.x + 14, mark.y - 10, width, 20);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, mark.x + 19, mark.y + 5);
+  }
+}
+
+function drawLaser() {
+  const now = performance.now();
+  laser = laser.filter((p) => now - p.t < 700);
+  for (const p of laser) {
+    const fade = 1 - (now - p.t) / 700;
+    ctx.fillStyle = `rgba(255, 40, 40, ${fade})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 6 * fade + 2, 0, Math.PI * 2); ctx.fill();
+  }
+  if (laser.length) requestAnimationFrame(redraw);
+}
+
+// --- toolbar --------------------------------------------------------------
+document.querySelectorAll("[data-tool]").forEach((button) => {
+  button.addEventListener("click", () => {
+    tool = button.dataset.tool;
+    document.querySelectorAll("[data-tool]").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b === button)));
+  });
+});
+
+undoButton.addEventListener("click", () => {
+  marks.pop();
+  if (!marks.length) unfreeze();
+  changed();
+});
+
+clearButton.addEventListener("click", () => { marks = []; unfreeze(); changed(); });
+
+sendButton.addEventListener("click", async () => {
+  sendButton.disabled = true;
+  const body = JSON.stringify({ frame: frozenSeq ?? shownSeq, annotations: marks });
+  try {
+    const response = await fetch("/view/annotations", {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const { id } = await response.json();
+    marks = []; unfreeze(); changed();
+    updateStatus(`sent batch #${id} to the agent`);
+    setTimeout(() => updateStatus(), 2500);
+  } catch (error) {
+    sendButton.disabled = false;
+    updateStatus(`send failed: ${error.message}`);
+  }
+});
+
+window.addEventListener("resize", redraw);
 connect();
 </script>
 </body>
 </html>
-"#;
+"##;

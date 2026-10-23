@@ -1,4 +1,5 @@
-use crate::{Region, Resolution, Scale, ScreenshotError};
+use crate::raster::{self, Canvas};
+use crate::{Annotation, Region, Resolution, Scale, ScreenshotError};
 
 /// The output's pixels as tightly packed RGBA, row by row from the top-left corner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +84,21 @@ impl Screenshot {
         }
         Self {
             resolution: size,
+            rgba,
+        }
+    }
+
+    /// A copy with `annotations` drawn over it.
+    #[must_use]
+    pub fn annotated(&self, annotations: &[Annotation]) -> Self {
+        let mut rgba = self.rgba.clone();
+        let mut canvas = Canvas {
+            rgba: &mut rgba,
+            resolution: self.resolution,
+        };
+        raster::draw(&mut canvas, annotations);
+        Self {
+            resolution: self.resolution,
             rgba,
         }
     }
