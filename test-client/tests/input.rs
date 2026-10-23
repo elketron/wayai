@@ -170,9 +170,44 @@ fn rejects_unknown_keys_and_untypable_text() {
 
     let combo = "ctrl+notakey".parse().unwrap();
     let unknown = support::input(compositor.handle(), InputAction::Key { combo });
-    let text = "café".to_owned();
+    let text = "a\u{7}b".to_owned();
     let untypable = support::input(compositor.handle(), InputAction::TypeText { text });
 
     assert_eq!(unknown, Err(CommandError::UnknownKey("notakey".to_owned())));
-    assert_eq!(untypable, Err(CommandError::UntypableText("é".to_owned())));
+    assert_eq!(
+        untypable,
+        Err(CommandError::UntypableText("\u{7}".to_owned()))
+    );
+}
+
+/// Concatenates the text of key presses up to and including one producing `last`.
+fn typed_until(client: &ClientProcess, last: &str) -> String {
+    let events = client.events_until(
+        |e| matches!(e, ClientEvent::Key { utf8: Some(t), pressed: true, .. } if t == last),
+    );
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::Key {
+                utf8: Some(text),
+                pressed: true,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn types_text_beyond_the_us_layout_then_restores_it() {
+    let (compositor, client) = ready_client();
+
+    let text = "café ✓ 😀 Ünïcødé Ω".to_owned();
+    support::input(compositor.handle(), InputAction::TypeText { text }).unwrap();
+    assert_eq!(typed_until(&client, "Ω"), "café ✓ 😀 Ünïcødé Ω");
+
+    // Back on the US layout: shifted characters and combos work as before.
+    let text = "OK!".to_owned();
+    support::input(compositor.handle(), InputAction::TypeText { text }).unwrap();
+    assert_eq!(typed_until(&client, "!"), "OK!");
 }

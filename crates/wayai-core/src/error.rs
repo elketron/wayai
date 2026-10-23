@@ -64,8 +64,15 @@ pub enum CommandError {
     },
     #[error("unknown key {0:?}; use an xkb key name such as Return, Escape, Tab, F5, Left or a")]
     UnknownKey(String),
-    #[error("cannot type {0:?}: not on the keyboard layout; nothing was typed")]
+    #[error("cannot type {0:?}: these characters have no key; nothing was typed")]
     UntypableText(String),
+    #[error(
+        "text uses {distinct} different characters outside the US layout, more than the {max} \
+         one type_text call can handle; split it into smaller calls"
+    )]
+    TextTooVaried { distinct: usize, max: usize },
+    #[error("could not switch the keyboard layout: {0}")]
+    Keymap(String),
     #[error(
         "no app with id {0}; list_apps shows running apps, and logs stay readable for \
          the 16 most recently exited ones"

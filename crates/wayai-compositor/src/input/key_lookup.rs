@@ -9,6 +9,8 @@ use crate::error::KeymapError;
 #[derive(Debug)]
 pub struct KeyLookup {
     keys: HashMap<Keysym, KeyPosition>,
+    /// The layout as an xkb keymap, for restoring it after a generated keymap.
+    keymap_text: String,
 }
 
 impl KeyLookup {
@@ -29,11 +31,16 @@ impl KeyLookup {
         })?;
         Ok(Self {
             keys: collect_keys(&keymap),
+            keymap_text: keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1),
         })
     }
 
     pub fn find(&self, keysym: Keysym) -> Option<KeyPosition> {
         self.keys.get(&keysym).copied()
+    }
+
+    pub fn keymap_text(&self) -> &str {
+        &self.keymap_text
     }
 }
 

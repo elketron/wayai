@@ -1,6 +1,7 @@
 //! Injects the agent's input into the agent seat. Nothing here reads or moves the host's
 //! real devices.
 
+mod generated_keymap;
 mod key_lookup;
 mod key_position;
 mod keyboard;

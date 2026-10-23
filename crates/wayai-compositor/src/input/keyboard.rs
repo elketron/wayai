@@ -3,6 +3,7 @@ use smithay::input::keyboard::{FilterResult, Keycode, Keysym, xkb};
 use smithay::utils::SERIAL_COUNTER;
 use wayai_core::{CommandError, KeyCombo, Modifier};
 
+use super::generated_keymap;
 use super::key_position::KeyPosition;
 use crate::state::State;
 
@@ -36,24 +37,33 @@ pub fn press_combo(state: &mut State, combo: &KeyCombo) -> Result<(), CommandErr
     Ok(())
 }
 
-/// Types `text` key by key. Checks every character first, so either all of it is typed or
-/// none of it is.
+/// Types `text` key by key. Text the US layout covers is typed on it; otherwise the
+/// keyboard briefly switches to a generated layout holding exactly the needed characters.
+/// Every character is checked first, so either all of the text is typed or none of it is.
 pub fn type_text(state: &mut State, text: &str) -> Result<(), CommandError> {
-    let positions: Vec<Option<KeyPosition>> = text
-        .chars()
-        .map(|c| state.keys.find(keysym_for_char(c)))
-        .collect();
+    let keysyms: Vec<Keysym> = text.chars().map(keysym_for_char).collect();
     let untypable: String = text
         .chars()
-        .zip(&positions)
-        .filter(|(_, position)| position.is_none())
+        .zip(&keysyms)
+        .filter(|(_, keysym)| keysym.raw() == xkb::keysyms::KEY_NoSymbol)
         .map(|(c, _)| c)
         .collect();
     if !untypable.is_empty() {
         return Err(CommandError::UntypableText(untypable));
     }
 
-    for position in positions.into_iter().flatten() {
+    let positions: Option<Vec<KeyPosition>> = keysyms.iter().map(|&k| state.keys.find(k)).collect();
+    match positions {
+        Some(positions) => {
+            type_on_layout(state, &positions);
+            Ok(())
+        }
+        None => type_on_generated_keymap(state, &keysyms),
+    }
+}
+
+fn type_on_layout(state: &mut State, positions: &[KeyPosition]) {
+    for position in positions {
         let held = if position.shift {
             vec![modifier_code(Modifier::Shift)]
         } else {
@@ -61,7 +71,37 @@ pub fn type_text(state: &mut State, text: &str) -> Result<(), CommandError> {
         };
         tap_with(state, &held, position.code);
     }
-    Ok(())
+}
+
+fn type_on_generated_keymap(state: &mut State, keysyms: &[Keysym]) -> Result<(), CommandError> {
+    let mut distinct: Vec<Keysym> = Vec::new();
+    for &keysym in keysyms {
+        if !distinct.contains(&keysym) {
+            distinct.push(keysym);
+        }
+    }
+    if distinct.len() > generated_keymap::MAX_KEYS {
+        return Err(CommandError::TextTooVaried {
+            distinct: distinct.len(),
+            max: generated_keymap::MAX_KEYS,
+        });
+    }
+
+    let keyboard = state.keyboard.clone();
+    keyboard
+        .set_keymap_from_string(state, generated_keymap::keymap_text(&distinct))
+        .map_err(|err| CommandError::Keymap(err.to_string()))?;
+    for keysym in keysyms {
+        let index = distinct
+            .iter()
+            .position(|d| d == keysym)
+            .expect("every keysym of the text is in `distinct`");
+        tap_with(state, &[], generated_keymap::keycode(index));
+    }
+    let layout = state.keys.keymap_text().to_owned();
+    keyboard
+        .set_keymap_from_string(state, layout)
+        .map_err(|err| CommandError::Keymap(err.to_string()))
 }
 
 /// Presses `held` in order, taps `code`, then releases `held` in reverse.
@@ -96,10 +136,13 @@ fn keysym_from_name(name: &str) -> Option<Keysym> {
         .find(|keysym| keysym.raw() != xkb::keysyms::KEY_NoSymbol)
 }
 
+/// The keysym that types `c`, or `NoSymbol` for control characters other than newline and
+/// tab, which have no meaningful key.
 fn keysym_for_char(c: char) -> Keysym {
     match c {
         '\n' => Keysym::Return,
         '\t' => Keysym::Tab,
+        _ if c.is_control() => Keysym::NoSymbol,
         _ => xkb::utf32_to_keysym(u32::from(c)),
     }
 }
