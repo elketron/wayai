@@ -1,0 +1,54 @@
+//! Waiting for the screen to change, by comparing screenshots.
+
+use std::time::Duration;
+
+use tokio::time::{Instant, sleep};
+use wayai_core::{Command, CommandSink, Region, Screenshot, request};
+
+/// How often the screen is compared while waiting.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+pub enum WaitOutcome {
+    Changed {
+        after: Duration,
+        pixels: usize,
+    },
+    /// Nothing changed enough; `most` is the largest difference seen.
+    TimedOut {
+        most: usize,
+    },
+}
+
+/// Polls until at least `threshold` pixels (inside `region`, if given) differ from the screen
+/// at the time of the call, or `timeout` passes.
+pub async fn for_change(
+    sink: &dyn CommandSink,
+    region: Option<Region>,
+    threshold: usize,
+    timeout: Duration,
+) -> Result<WaitOutcome, String> {
+    let started = Instant::now();
+    let baseline = capture(sink, region).await?;
+    let mut most = 0;
+    while started.elapsed() < timeout {
+        sleep(POLL_INTERVAL).await;
+        let current = capture(sink, region).await?;
+        let pixels = baseline.changed_pixels(&current).unwrap_or(usize::MAX);
+        if pixels >= threshold {
+            let after = started.elapsed();
+            return Ok(WaitOutcome::Changed { after, pixels });
+        }
+        most = most.max(pixels);
+    }
+    Ok(WaitOutcome::TimedOut { most })
+}
+
+async fn capture(sink: &dyn CommandSink, region: Option<Region>) -> Result<Screenshot, String> {
+    let shot = request(sink, Command::Screenshot)
+        .await
+        .map_err(|err| err.to_string())?;
+    match region {
+        Some(region) => shot.crop(region).map_err(|err| err.to_string()),
+        None => Ok(shot),
+    }
+}

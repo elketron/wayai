@@ -9,6 +9,7 @@ mod serve;
 mod server;
 mod tool_result;
 mod views;
+mod wait;
 
 pub use serve::serve;
 pub use server::WayaiServer;

@@ -39,7 +39,9 @@ test-client/         small SCTK Wayland client that draws known patterns and log
 - **Output:** virtual output, default 1280x800, configurable per session via CLI flag.
 - **Input:** injected directly into a smithay `Seat` owned by the agent, not through the
   virtual-keyboard/pointer protocols. The agent cursor is a render element drawn into the
-  framebuffer.
+  framebuffer. The keyboard uses a fixed US layout; text outside it is typed on generated
+  keymaps that use only the layout's spare keycodes (toolkits such as Qt also act on raw
+  keycodes, so reusing a real key's code would trigger that key).
 - **Windows:** xdg-shell only (no XWayland in v1). Every toplevel is configured fullscreen at
   the output size. Popups render as part of their parent's surface tree. Secondary toplevels
   of an app are stacked; the topmost is shown. A client that ignores its configured size is
@@ -63,7 +65,8 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 ### v1 MCP tools
 
 `screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
-`type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`.
+`type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
+`wait_for_change`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

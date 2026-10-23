@@ -114,3 +114,20 @@ pub struct LogsParams {
     /// Number of trailing lines per stream (default 200).
     pub lines: Option<usize>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitParams {
+    /// How long to wait, in milliseconds (at most 60000).
+    pub ms: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitForChangeParams {
+    /// Give up after this many milliseconds (default 5000, at most 60000).
+    pub timeout_ms: Option<u64>,
+    /// Only watch this part of the screen.
+    pub region: Option<RegionParam>,
+    /// Pixels that must differ to count as a change (default 50). Small changes such as a
+    /// blinking text cursor stay below it; raise it to ignore bigger animations.
+    pub min_changed_pixels: Option<usize>,
+}

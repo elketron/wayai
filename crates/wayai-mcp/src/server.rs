@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -14,13 +15,18 @@ use wayai_core::{
 use crate::image;
 use crate::params::{
     AppIdParams, ButtonParam, ClickParams, DragParams, KeyParams, LaunchParams, LogsParams,
-    PointParams, ScreenshotParams, ScrollParams, TypeTextParams,
+    PointParams, ScreenshotParams, ScrollParams, TypeTextParams, WaitForChangeParams, WaitParams,
 };
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
+use crate::wait::{self, WaitOutcome};
 
 /// Default number of log lines per stream.
 const DEFAULT_LOG_LINES: usize = 200;
+/// Longest any wait tool may block.
+const MAX_WAIT_MS: u64 = 60_000;
+const DEFAULT_CHANGE_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_MIN_CHANGED_PIXELS: usize = 50;
 
 const INSTRUCTIONS: &str = "\
 wayai is a Wayland compositor you operate. It shows exactly one app at a time, filling the \
@@ -30,7 +36,8 @@ Coordinates: a pixel in a full-size screenshot is the point to click. All pointe
 output pixels, origin top-left.
 
 Typical loop: launch an app, take a screenshot, act with click/type_text/key, take another \
-screenshot to check the result. If an app crashes or misbehaves, read its logs. Launching \
+screenshot to check the result. When an effect takes time (an app starting, a page \
+loading), use wait_for_change before the screenshot instead of guessing a delay. If an app crashes or misbehaves, read its logs. Launching \
 another app puts it on top; when the top app exits, the one below is shown again.
 
 Your pointer and keyboard exist only inside wayai and never touch the host machine.";
@@ -204,6 +211,51 @@ impl WayaiServer {
     async fn restart(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
         let id = AppId::new(params.id);
         app_result(request(self.sink.as_ref(), |reply| Command::Restart(id, reply)).await)
+    }
+
+    #[tool(description = "Wait a fixed time, e.g. for an app to finish starting.")]
+    async fn wait(&self, Parameters(params): Parameters<WaitParams>) -> ToolResult {
+        if params.ms > MAX_WAIT_MS {
+            return failure(format!("wait at most {MAX_WAIT_MS} ms per call"));
+        }
+        tokio::time::sleep(Duration::from_millis(params.ms)).await;
+        text(format!("Waited {} ms.", params.ms))
+    }
+
+    #[tool(
+        description = "Wait until the screen changes compared to when this is called, e.g. \
+                       after an action that takes effect later. Returns how long it took, \
+                       or that nothing changed before the timeout."
+    )]
+    async fn wait_for_change(
+        &self,
+        Parameters(params): Parameters<WaitForChangeParams>,
+    ) -> ToolResult {
+        let timeout_ms = params.timeout_ms.unwrap_or(DEFAULT_CHANGE_TIMEOUT_MS);
+        if timeout_ms > MAX_WAIT_MS {
+            return failure(format!("timeout_ms can be at most {MAX_WAIT_MS}"));
+        }
+        let region = match params.region.map(|r| region(r.x, r.y, r.width, r.height)) {
+            Some(Ok(region)) => Some(region),
+            Some(Err(err)) => return failure(err),
+            None => None,
+        };
+        let threshold = params
+            .min_changed_pixels
+            .unwrap_or(DEFAULT_MIN_CHANGED_PIXELS)
+            .max(1);
+        let timeout = Duration::from_millis(timeout_ms);
+        match wait::for_change(self.sink.as_ref(), region, threshold, timeout).await {
+            Ok(WaitOutcome::Changed { after, pixels }) => text(format!(
+                "Screen changed after {} ms ({pixels} pixels differ).",
+                after.as_millis()
+            )),
+            Ok(WaitOutcome::TimedOut { most }) => text(format!(
+                "No change within {timeout_ms} ms (at most {most} pixels differed; the \
+                 threshold is {threshold})."
+            )),
+            Err(err) => failure(err),
+        }
     }
 
     async fn input(&self, action: InputAction, done: String) -> ToolResult {

@@ -202,12 +202,45 @@ fn typed_until(client: &ClientProcess, last: &str) -> String {
 fn types_text_beyond_the_us_layout_then_restores_it() {
     let (compositor, client) = ready_client();
 
-    let text = "café ✓ 😀 Ünïcødé Ω".to_owned();
-    support::input(compositor.handle(), InputAction::TypeText { text }).unwrap();
-    assert_eq!(typed_until(&client, "Ω"), "café ✓ 😀 Ünïcødé Ω");
+    // More distinct non-US characters than one generated keymap holds, so it takes chunks.
+    let text = "café ✓ 😀 Ünïcødé ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ ΑΒΓΔΕ Ω".to_owned();
+    support::input(
+        compositor.handle(),
+        InputAction::TypeText { text: text.clone() },
+    )
+    .unwrap();
+    assert_eq!(typed_until(&client, "Ω"), text);
 
     // Back on the US layout: shifted characters and combos work as before.
     let text = "OK!".to_owned();
     support::input(compositor.handle(), InputAction::TypeText { text }).unwrap();
     assert_eq!(typed_until(&client, "!"), "OK!");
+}
+
+#[test]
+fn generated_characters_never_reuse_a_real_keys_code() {
+    // Regression: Qt also acts on raw keycodes, and 'e' once landed on Backspace's code,
+    // so typing "naïve" in KWrite produced "naï".
+    const KEY_BACKSPACE: u32 = 14;
+    let (compositor, client) = ready_client();
+
+    let text = "naïve!".to_owned();
+    support::input(compositor.handle(), InputAction::TypeText { text }).unwrap();
+
+    let events = client.events_until(
+        |e| matches!(e, ClientEvent::Key { utf8: Some(t), pressed: true, .. } if t == "!"),
+    );
+    let backspace = events.iter().any(|e| {
+        matches!(
+            e,
+            ClientEvent::Key {
+                raw_code: KEY_BACKSPACE,
+                ..
+            }
+        )
+    });
+    assert!(
+        !backspace,
+        "a typed character used Backspace's keycode: {events:#?}"
+    );
 }

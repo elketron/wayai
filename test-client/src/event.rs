@@ -34,6 +34,8 @@ pub enum ClientEvent {
     },
     KeyboardEnter,
     Key {
+        /// Linux `KEY_*` code of the physical key, as the client received it.
+        raw_code: u32,
         keysym: u32,
         utf8: Option<String>,
         pressed: bool,

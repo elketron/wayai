@@ -66,11 +66,6 @@ pub enum CommandError {
     UnknownKey(String),
     #[error("cannot type {0:?}: these characters have no key; nothing was typed")]
     UntypableText(String),
-    #[error(
-        "text uses {distinct} different characters outside the US layout, more than the {max} \
-         one type_text call can handle; split it into smaller calls"
-    )]
-    TextTooVaried { distinct: usize, max: usize },
     #[error("could not switch the keyboard layout: {0}")]
     Keymap(String),
     #[error(

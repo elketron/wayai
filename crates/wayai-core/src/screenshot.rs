@@ -87,6 +87,17 @@ impl Screenshot {
         }
     }
 
+    /// How many pixels differ from `other`, or `None` if the sizes differ.
+    #[must_use]
+    pub fn changed_pixels(&self, other: &Self) -> Option<usize> {
+        if self.resolution != other.resolution {
+            return None;
+        }
+        let pixels = self.rgba.chunks_exact(Self::BYTES_PER_PIXEL);
+        let other_pixels = other.rgba.chunks_exact(Self::BYTES_PER_PIXEL);
+        Some(pixels.zip(other_pixels).filter(|(a, b)| a != b).count())
+    }
+
     fn average(&self, columns: &std::ops::Range<u32>, rows: &std::ops::Range<u32>) -> [u8; 4] {
         let mut sums = [0_u64; 4];
         for y in rows.clone() {
@@ -175,6 +186,16 @@ mod tests {
 
         let quarter = halves().downscale(Scale::new(0.25).unwrap());
         assert_eq!(quarter.pixel(0, 0), Some([127, 127, 127, 255]));
+    }
+
+    #[test]
+    fn counts_changed_pixels() {
+        let before = two_by_one();
+        let res = Resolution::new(2, 1).unwrap();
+        let after = Screenshot::new(res, vec![1, 2, 3, 4, 0, 0, 0, 0]).unwrap();
+        assert_eq!(before.changed_pixels(&before), Some(0));
+        assert_eq!(before.changed_pixels(&after), Some(1));
+        assert_eq!(before.changed_pixels(&halves()), None);
     }
 
     #[test]

@@ -73,35 +73,52 @@ fn type_on_layout(state: &mut State, positions: &[KeyPosition]) {
     }
 }
 
+/// Types `keysyms` in chunks, each on a generated keymap that fits the chunk's distinct
+/// keysyms onto the spare keycodes, then switches back to the layout.
 fn type_on_generated_keymap(state: &mut State, keysyms: &[Keysym]) -> Result<(), CommandError> {
-    let mut distinct: Vec<Keysym> = Vec::new();
-    for &keysym in keysyms {
-        if !distinct.contains(&keysym) {
-            distinct.push(keysym);
-        }
+    let spare = state.keys.spare_keycodes().to_vec();
+    if spare.is_empty() {
+        return Err(CommandError::Keymap(
+            "the layout has no spare keycodes".to_owned(),
+        ));
     }
-    if distinct.len() > generated_keymap::MAX_KEYS {
-        return Err(CommandError::TextTooVaried {
-            distinct: distinct.len(),
-            max: generated_keymap::MAX_KEYS,
-        });
-    }
-
     let keyboard = state.keyboard.clone();
-    keyboard
-        .set_keymap_from_string(state, generated_keymap::keymap_text(&distinct))
-        .map_err(|err| CommandError::Keymap(err.to_string()))?;
-    for keysym in keysyms {
-        let index = distinct
-            .iter()
-            .position(|d| d == keysym)
-            .expect("every keysym of the text is in `distinct`");
-        tap_with(state, &[], generated_keymap::keycode(index));
+    let mut rest = keysyms;
+    while !rest.is_empty() {
+        let (len, distinct) = next_chunk(rest, spare.len());
+        let keymap = generated_keymap::keymap_text(&distinct, &spare);
+        keyboard
+            .set_keymap_from_string(state, keymap)
+            .map_err(|err| CommandError::Keymap(err.to_string()))?;
+        for keysym in &rest[..len] {
+            let index = distinct
+                .iter()
+                .position(|d| d == keysym)
+                .expect("every keysym of the chunk is in `distinct`");
+            tap_with(state, &[], spare[index]);
+        }
+        rest = &rest[len..];
     }
     let layout = state.keys.keymap_text().to_owned();
     keyboard
         .set_keymap_from_string(state, layout)
         .map_err(|err| CommandError::Keymap(err.to_string()))
+}
+
+/// The longest prefix of `keysyms` with at most `capacity` distinct keysyms: its length and
+/// those keysyms in order of first use.
+fn next_chunk(keysyms: &[Keysym], capacity: usize) -> (usize, Vec<Keysym>) {
+    let mut distinct = Vec::new();
+    for (index, keysym) in keysyms.iter().enumerate() {
+        if distinct.contains(keysym) {
+            continue;
+        }
+        if distinct.len() == capacity {
+            return (index, distinct);
+        }
+        distinct.push(*keysym);
+    }
+    (keysyms.len(), distinct)
 }
 
 /// Presses `held` in order, taps `code`, then releases `held` in reverse.
@@ -156,4 +173,18 @@ fn modifier_code(modifier: Modifier) -> Keycode {
         Modifier::Super => 125,
     };
     Keycode::new(evdev + 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_stop_before_exceeding_capacity() {
+        let [a, b, c] = ['a', 'b', 'c'].map(keysym_for_char);
+        let (len, distinct) = next_chunk(&[a, b, a, c, a], 2);
+        assert_eq!((len, distinct), (3, vec![a, b]));
+        let (len, distinct) = next_chunk(&[c, a], 2);
+        assert_eq!((len, distinct), (2, vec![c, a]));
+    }
 }

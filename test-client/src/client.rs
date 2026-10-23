@@ -134,6 +134,7 @@ fn emit(event: &ClientEvent) {
 
 fn key_event(event: &KeyEvent, pressed: bool) -> ClientEvent {
     ClientEvent::Key {
+        raw_code: event.raw_code,
         keysym: event.keysym.raw(),
         utf8: event.utf8.clone().filter(|text| !text.is_empty()),
         pressed,

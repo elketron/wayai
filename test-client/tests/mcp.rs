@@ -109,6 +109,8 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         "screenshot",
         "scroll",
         "type_text",
+        "wait",
+        "wait_for_change",
     ];
     assert_eq!(tools, expected);
 
@@ -155,6 +157,56 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     let unknown = call(&client, "logs", json!({"id": 9})).await;
     assert_eq!(unknown.is_error, Some(true));
     assert!(text_of(&unknown).contains("no app with id 9"));
+
+    let _ = client.cancel().await;
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+    tokio::task::spawn_blocking(move || compositor.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_for_change_sees_an_app_appear_and_times_out_on_a_still_screen() {
+    let compositor = support::compositor(320, 200);
+    let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let shutdown = CancellationToken::new();
+    let server = tokio::spawn(wayai_mcp::serve(sink, listener, shutdown.clone()));
+    let transport = StreamableHttpClientTransport::from_uri(url);
+    let client = ClientConfig::default().serve(transport).await.unwrap();
+
+    let still = call(&client, "wait_for_change", json!({"timeout_ms": 200})).await;
+    assert!(
+        text_of(&still).starts_with("No change within 200 ms"),
+        "{}",
+        text_of(&still)
+    );
+
+    let waiting = call(&client, "wait_for_change", json!({"timeout_ms": 10000}));
+    let launching = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        call(
+            &client,
+            "launch",
+            json!({"command": env!("CARGO_BIN_EXE_test-client")}),
+        )
+        .await
+    };
+    let (changed, launched) = tokio::join!(waiting, launching);
+    assert_ne!(launched.is_error, Some(true), "{}", text_of(&launched));
+    assert!(
+        text_of(&changed).starts_with("Screen changed after"),
+        "{}",
+        text_of(&changed)
+    );
+
+    let waited = call(&client, "wait", json!({"ms": 10})).await;
+    assert_eq!(text_of(&waited), "Waited 10 ms.");
+    let too_long = call(&client, "wait", json!({"ms": 60001})).await;
+    assert_eq!(too_long.is_error, Some(true));
 
     let _ = client.cancel().await;
     shutdown.cancel();
