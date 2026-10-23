@@ -177,6 +177,9 @@ impl State {
             Command::Logs { id, lines, reply } => {
                 let _ = reply.send(apps::commands::logs(self, id, lines));
             }
+            Command::SwitchTo(id, reply) => {
+                let _ = reply.send(apps::commands::switch_to(self, id));
+            }
             Command::Kill(id, reply) => apps::commands::kill(self, id, reply),
             Command::Restart(id, reply) => apps::commands::restart(self, id, reply),
         }

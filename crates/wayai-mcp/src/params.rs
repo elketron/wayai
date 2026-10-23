@@ -103,6 +103,10 @@ pub struct LaunchParams {
     /// portrait phone app (default: the session's). The screen switches size with the
     /// visible app, so screenshots and clicks always map 1:1 to it.
     pub resolution: Option<String>,
+    /// Start without taking the screen (default false), e.g. for a slow starter such as the
+    /// Android emulator. Its windows stay behind the visible app until `switch_to`.
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

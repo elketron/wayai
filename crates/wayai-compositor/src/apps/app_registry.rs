@@ -35,6 +35,12 @@ impl AppRegistry {
         self.apps.get_mut(&id)
     }
 
+    /// Whether `app` was launched in the background and not switched to since.
+    pub fn is_background(&self, app: Option<AppId>) -> bool {
+        app.and_then(|id| self.apps.get(&id))
+            .is_some_and(App::is_background)
+    }
+
     /// Running apps, oldest launch first.
     pub fn running(&self) -> impl Iterator<Item = &App> {
         self.apps.values().filter(|app| app.is_running())

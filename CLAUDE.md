@@ -62,7 +62,9 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   keycodes, because Xwayland does not reliably pass Wayland keymap changes on to X11 apps.
   Keymaps are only switched back when needed, since X11 apps fetch the new mapping after
   the fact.
-- **App stack:** `launch` stacks the new app on top; it never kills a running app. Each app
+- **App stack:** `launch` stacks the new app on top (with `background`, its windows go to
+  the bottom until `switch_to`); it never kills a running app. `switch_to` moves all of an
+  app's windows to the top in their order. Each app
   gets its own Wayland socket (`<main socket>-app<id>`), which ties every client it or its
   children open to its `AppId`. Apps run in their own process group with `DISPLAY` removed.
   stdout and stderr are kept per app (1 MiB each). Exited apps leave `list_apps`, but their
@@ -86,7 +88,7 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 
 `screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
 `type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
-`wait_for_change`.
+`wait_for_change`; from v2: `switch_to`, and `launch` with `resolution` or `background`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

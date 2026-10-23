@@ -108,6 +108,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         "restart",
         "screenshot",
         "scroll",
+        "switch_to",
         "type_text",
         "wait",
         "wait_for_change",

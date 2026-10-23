@@ -14,6 +14,9 @@ pub struct LaunchSpec {
     pub cwd: Option<PathBuf>,
     /// Screen size while this app is visible; the session's resolution if `None`.
     pub resolution: Option<Resolution>,
+    /// Start without taking the screen: the app's windows go to the bottom of the stack
+    /// until it is switched to.
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

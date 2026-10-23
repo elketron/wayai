@@ -74,6 +74,7 @@ pub fn spec(command: &str, args: &[&str]) -> LaunchSpec {
         env: Vec::new(),
         cwd: None,
         resolution: None,
+        background: false,
     }
 }
 
@@ -184,4 +185,8 @@ pub fn app_events_until(
         );
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+pub fn switch_to(handle: &CompositorHandle, id: AppId) -> Result<AppInfo, CommandError> {
+    request_blocking(handle, |reply| Command::SwitchTo(id, reply))
 }

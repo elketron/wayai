@@ -13,6 +13,9 @@ pub struct App {
     spec: LaunchSpec,
     /// The output size while the app is visible.
     resolution: Resolution,
+    /// Launched in the background and not switched to since: its windows go to the
+    /// bottom of the stack.
+    background: bool,
     /// `WAYLAND_DISPLAY` for this app's socket.
     socket: OsString,
     /// The socket's event source, removed when the app is forgotten.
@@ -36,6 +39,7 @@ impl App {
     ) -> Self {
         Self {
             id,
+            background: spec.background,
             spec,
             resolution,
             socket,
@@ -55,6 +59,15 @@ impl App {
 
     pub fn spec(&self) -> &LaunchSpec {
         &self.spec
+    }
+
+    pub fn is_background(&self) -> bool {
+        self.background
+    }
+
+    /// The app has been switched to; its windows now come up on top like any other.
+    pub fn bring_to_front(&mut self) {
+        self.background = false;
     }
 
     pub fn resolution(&self) -> Resolution {

@@ -201,3 +201,56 @@ fn reports_unknown_apps_and_failed_spawns() {
     assert_eq!(unknown, Err(CommandError::UnknownApp(AppId::new(42))));
     assert!(support::list_apps(handle).is_empty());
 }
+
+#[test]
+fn background_launch_keeps_the_visible_app_until_switched_to() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let front = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, front.id, |app| app.visible);
+
+    let mut spec = support::test_client_spec();
+    spec.background = true;
+    let back = support::launch(handle, spec).unwrap();
+    support::app_events_until(handle, back.id, |e| {
+        matches!(e, test_client::event::ClientEvent::Drew { .. })
+    });
+
+    let apps = support::list_apps(handle);
+    let visible: Vec<AppId> = apps.iter().filter(|a| a.visible).map(|a| a.id).collect();
+    assert_eq!(
+        visible,
+        [front.id],
+        "the background app took the screen: {apps:#?}"
+    );
+
+    let switched = support::switch_to(handle, back.id).unwrap();
+    assert!(switched.visible);
+    support::wait_for_app(handle, front.id, |app| !app.visible);
+
+    let switched_back = support::switch_to(handle, front.id).unwrap();
+    assert!(switched_back.visible);
+}
+
+#[test]
+fn switch_to_explains_what_it_cannot_do() {
+    let compositor = support::compositor(64, 48);
+    let handle = compositor.handle();
+    let windowless = support::launch(handle, support::shell("exec sleep 30")).unwrap();
+    let exited = support::launch(handle, support::shell("exit 0")).unwrap();
+    support::wait_for_exit(handle, exited.id);
+
+    assert_eq!(
+        support::switch_to(handle, windowless.id),
+        Err(CommandError::AppHasNoWindow(windowless.id))
+    );
+    assert_eq!(
+        support::switch_to(handle, exited.id),
+        Err(CommandError::AppNotRunning(exited.id))
+    );
+    assert_eq!(
+        support::switch_to(handle, AppId::new(99)),
+        Err(CommandError::UnknownApp(AppId::new(99)))
+    );
+    support::kill(handle, windowless.id).unwrap();
+}

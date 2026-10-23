@@ -36,7 +36,8 @@ Coordinates: a pixel in a full-size screenshot is the point to click. All pointe
 output pixels, origin top-left.
 
 Typical loop: launch an app, take a screenshot, act with click/type_text/key, take another \
-screenshot to check the result. When an effect takes time (an app starting, a page \
+screenshot to check the result. Launching another app puts it on top (or behind, with \
+background); switch_to brings an app back to the front. When an effect takes time (an app starting, a page \
 loading), use wait_for_change before the screenshot instead of guessing a delay. If an app crashes or misbehaves, read its logs. Launching \
 another app puts it on top; when the top app exits, the one below is shown again.
 
@@ -172,6 +173,7 @@ impl WayaiServer {
             env: params.env.into_iter().collect(),
             cwd: params.cwd.map(PathBuf::from),
             resolution,
+            background: params.background,
         };
         let info = request(self.sink.as_ref(), |reply| Command::Launch(spec, reply)).await;
         app_result(info)
@@ -205,6 +207,15 @@ impl WayaiServer {
             Ok(logs) => text(views::logs_text(&logs, lines)),
             Err(err) => failure(err),
         }
+    }
+
+    #[tool(
+        description = "Bring a running app to the front, making it the visible app. Use it for \
+                       apps launched in the background or covered by a later launch."
+    )]
+    async fn switch_to(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+        let id = AppId::new(params.id);
+        app_result(request(self.sink.as_ref(), |reply| Command::SwitchTo(id, reply)).await)
     }
 
     #[tool(description = "Stop an app and its child processes. Waits until it has exited.")]

@@ -1,6 +1,6 @@
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::delegate_compositor;
-use smithay::desktop::PopupKind;
+use smithay::desktop::{PopupKind, Window};
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
@@ -11,6 +11,7 @@ use smithay::xwayland::XWaylandClientData;
 
 use crate::client_state::ClientState;
 use crate::state::State;
+use crate::window_stack;
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -55,7 +56,9 @@ impl CompositorHandler for State {
         {
             toplevel.send_configure();
         }
-        if self.windows.map_if_ready(&root) {
+        let apps = &self.apps;
+        let behind = |window: &Window| apps.is_background(window_stack::app_of(window));
+        if self.windows.map_if_ready(&root, behind) {
             tracing::debug!(
                 x11 = window_is_x11,
                 "window drew its first buffer; showing it"

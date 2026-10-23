@@ -51,10 +51,13 @@ pub fn launch(state: &mut State, spec: LaunchSpec) -> Result<AppInfo, CommandErr
     };
     tracing::info!(%id, pid, command = %spec.command, "launched app");
     let resolution = spec.resolution.unwrap_or(state.default_resolution);
+    let background = spec.background;
     let app = App::started(id, spec, resolution, socket, token, pid);
     state.apps.insert(app);
-    state.arriving = Some(id);
-    state.sync_output_resolution();
+    if !background {
+        state.arriving = Some(id);
+        state.sync_output_resolution();
+    }
     info(state, id)
 }
 
@@ -70,6 +73,20 @@ pub fn list(state: &State) -> Vec<AppInfo> {
 pub fn logs(state: &State, id: AppId, lines: Option<usize>) -> Result<AppLogs, CommandError> {
     let app = state.apps.get(id).ok_or(CommandError::UnknownApp(id))?;
     Ok(app.logs(lines))
+}
+
+/// Brings the app's windows to the top and makes it a normal foreground app.
+pub fn switch_to(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
+    let app = state.apps.get_mut(id).ok_or(CommandError::UnknownApp(id))?;
+    if !app.is_running() {
+        return Err(CommandError::AppNotRunning(id));
+    }
+    app.bring_to_front();
+    if !state.windows.raise_app(id) {
+        return Err(CommandError::AppHasNoWindow(id));
+    }
+    state.show_visible();
+    info(state, id)
 }
 
 pub fn kill(state: &mut State, id: AppId, reply: Reply<AppInfo>) {

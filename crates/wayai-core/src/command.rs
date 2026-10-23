@@ -22,6 +22,8 @@ pub enum Command {
         lines: Option<usize>,
         reply: Reply<AppLogs>,
     },
+    /// Bring a running app's windows to the top of the stack, making it visible.
+    SwitchTo(AppId, Reply<AppInfo>),
     /// Stop an app and its child processes. Replies once it has exited.
     Kill(AppId, Reply<AppInfo>),
     /// Stop an app if it is running, then start it again with the same id and spec.

@@ -29,9 +29,10 @@ impl WindowStack {
         self.pending.push(window);
     }
 
-    /// Moves the pending window for `surface` onto the stack once it has a buffer. Returns
-    /// whether it did, i.e. whether the visible window changed.
-    pub fn map_if_ready(&mut self, surface: &WlSurface) -> bool {
+    /// Moves the pending window for `surface` onto the stack once it has a buffer: on top,
+    /// or at the bottom if `behind` says so (apps launched in the background). Returns
+    /// whether the visible window changed.
+    pub fn map_if_ready(&mut self, surface: &WlSurface, behind: impl Fn(&Window) -> bool) -> bool {
         let Some(index) = self.pending.iter().position(|w| owns(w, surface)) else {
             return false;
         };
@@ -39,8 +40,25 @@ impl WindowStack {
             return false;
         }
         let window = self.pending.remove(index);
+        if behind(&window) && !self.windows.is_empty() {
+            self.windows.insert(0, window);
+            return false;
+        }
         self.windows.push(window);
         true
+    }
+
+    /// Moves all of `app`'s windows to the top, keeping their order. Returns whether the app
+    /// has any window on the stack.
+    pub fn raise_app(&mut self, app: AppId) -> bool {
+        let (mut raised, rest): (Vec<Window>, Vec<Window>) = self
+            .windows
+            .drain(..)
+            .partition(|window| app_of(window) == Some(app));
+        let found = !raised.is_empty();
+        self.windows = rest;
+        self.windows.append(&mut raised);
+        found
     }
 
     /// Forgets the window whose toplevel owns `surface`. Returns whether the stack (rather

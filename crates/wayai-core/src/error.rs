@@ -75,6 +75,10 @@ pub enum CommandError {
     UnknownApp(crate::AppId),
     #[error("could not start {command:?}: {reason}")]
     SpawnFailed { command: String, reason: String },
+    #[error("app {0} is not running; restart it first")]
+    AppNotRunning(crate::AppId),
+    #[error("app {0} has no window yet; wait for it to open one, then switch again")]
+    AppHasNoWindow(crate::AppId),
     #[error("{max} apps are already running; kill one before launching another")]
     TooManyApps { max: usize },
 }
