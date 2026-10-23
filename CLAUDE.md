@@ -68,6 +68,11 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   stdout and stderr are kept per app (1 MiB each). Exited apps leave `list_apps`, but their
   logs and exit status stay readable by id for the 16 most recent exits. `kill` sends SIGTERM to the group, SIGKILL after 2s. `restart` keeps the `AppId`.
 
+## Open issues
+
+Known problems that are parked live in `docs/issues/`, one numbered file each, with
+how to reproduce, what was ruled out, and next steps. Check there before chasing a bug.
+
 ## Running
 
 ```sh
