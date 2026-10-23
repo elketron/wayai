@@ -12,6 +12,7 @@ mod process;
 mod process_event;
 mod reporter;
 
+pub use app::App;
 pub use app_registry::AppRegistry;
 pub use process::owner_of_pid;
 pub use process_event::ProcessEvent;

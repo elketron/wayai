@@ -73,6 +73,7 @@ pub fn spec(command: &str, args: &[&str]) -> LaunchSpec {
         args: args.iter().map(|&arg| arg.to_owned()).collect(),
         env: Vec::new(),
         cwd: None,
+        resolution: None,
     }
 }
 

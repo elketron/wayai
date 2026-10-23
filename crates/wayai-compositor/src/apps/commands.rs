@@ -50,9 +50,9 @@ pub fn launch(state: &mut State, spec: LaunchSpec) -> Result<AppInfo, CommandErr
         }
     };
     tracing::info!(%id, pid, command = %spec.command, "launched app");
-    state
-        .apps
-        .insert(App::started(id, spec, socket, token, pid));
+    let resolution = spec.resolution.unwrap_or(state.default_resolution);
+    let app = App::started(id, spec, resolution, socket, token, pid);
+    state.apps.insert(app);
     info(state, id)
 }
 
@@ -206,6 +206,7 @@ fn info(state: &State, id: AppId) -> Result<AppInfo, CommandError> {
         command: app.command_line(),
         pid: app.pid(),
         status: app.status(),
+        resolution: app.resolution(),
         visible,
         title: window.and_then(window_stack::title_of),
         size: window.and_then(window_stack::size_of),

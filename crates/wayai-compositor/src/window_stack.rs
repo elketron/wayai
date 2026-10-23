@@ -60,6 +60,14 @@ impl WindowStack {
         &self.overlays
     }
 
+    /// The managed X11 window for `surface`, mapped or pending.
+    pub fn find_x11(&self, surface: &X11Surface) -> Option<&Window> {
+        self.windows
+            .iter()
+            .chain(&self.pending)
+            .find(|window| window.x11_surface() == Some(surface))
+    }
+
     pub fn is_overlay(&self, surface: &X11Surface) -> bool {
         self.overlays
             .iter()

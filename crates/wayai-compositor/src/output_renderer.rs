@@ -53,6 +53,16 @@ impl OutputRenderer {
         })
     }
 
+    /// Matches a new output size.
+    pub fn resize(&mut self, output: &Output, resolution: Resolution) -> Result<(), RenderError> {
+        self.buffer = self
+            .renderer
+            .create_buffer(FORMAT, geometry::buffer_size(resolution))?;
+        self.damage = OutputDamageTracker::from_output(output);
+        self.resolution = resolution;
+        Ok(())
+    }
+
     /// Redraws the whole output and returns its pixels. The agent cursor is drawn with its
     /// tip at `cursor`, if given.
     pub fn screenshot(

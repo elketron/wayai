@@ -17,9 +17,10 @@ use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::X11Wm;
-use wayai_core::{Command, CommandError, Resolution};
+use wayai_core::{AppId, Command, CommandError, Resolution};
 
 use crate::CompositorError;
+use crate::apps::App;
 use crate::apps::{self, AppRegistry, ProcessEvent};
 use crate::geometry;
 use crate::input::{self, KeyLookup};
@@ -27,7 +28,7 @@ use crate::keyboard_focus::KeyboardFocus;
 use crate::loop_data::LoopData;
 use crate::loop_wiring::LoopWiring;
 use crate::output_renderer::OutputRenderer;
-use crate::window_stack::WindowStack;
+use crate::window_stack::{self, WindowStack};
 use crate::x11_clients::X11Clients;
 
 /// Refresh rate advertised for the virtual output, in millihertz.
@@ -77,7 +78,10 @@ pub struct State {
     pub process_events: Sender<ProcessEvent>,
     pub socket_name: OsString,
     pub output: Output,
+    /// The output's current size: the visible app's resolution.
     pub resolution: Resolution,
+    /// The session's resolution, for apps launched without one.
+    pub default_resolution: Resolution,
     renderer: OutputRenderer,
     loop_signal: LoopSignal,
     started: Instant,
@@ -127,6 +131,7 @@ impl State {
             socket_name: wiring.socket_name,
             output,
             resolution,
+            default_resolution: resolution,
             renderer,
             loop_signal: wiring.signal,
             started: Instant::now(),
@@ -182,6 +187,9 @@ impl State {
                 .map_element(overlay, location.unwrap_or_default(), false);
         }
 
+        let app = visible.as_ref().and_then(window_stack::app_of);
+        self.set_output_resolution(self.resolution_of(app));
+
         let focus = visible.as_ref().and_then(keyboard_focus);
         if let (Some(xwm), Some(x11)) = (
             self.xwm.as_mut(),
@@ -196,9 +204,32 @@ impl State {
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
     }
 
-    /// The whole output, where every managed window is placed.
-    pub fn output_rect(&self) -> Rectangle<i32, Logical> {
-        Rectangle::from_size(geometry::logical_size(self.resolution))
+    /// The screen size for `app`'s windows: its own resolution, or the session's.
+    pub fn resolution_of(&self, app: Option<AppId>) -> Resolution {
+        app.and_then(|id| self.apps.get(id))
+            .map_or(self.default_resolution, App::resolution)
+    }
+
+    /// Where `app`'s managed windows go: the whole output at the app's resolution.
+    pub fn output_rect(&self, app: Option<AppId>) -> Rectangle<i32, Logical> {
+        Rectangle::from_size(geometry::logical_size(self.resolution_of(app)))
+    }
+
+    /// Resizes the output, and with it screenshots and the valid input area.
+    fn set_output_resolution(&mut self, resolution: Resolution) {
+        if resolution == self.resolution {
+            return;
+        }
+        let mode = output_mode(resolution);
+        self.output
+            .change_current_state(Some(mode), None, None, None);
+        self.output.set_preferred(mode);
+        if let Err(err) = self.renderer.resize(&self.output, resolution) {
+            tracing::error!(%err, %resolution, "could not resize the output");
+            return;
+        }
+        tracing::info!(%resolution, "output resized for the visible app");
+        self.resolution = resolution;
     }
 
     /// Timestamp for input events: milliseconds since the compositor started, wrapping like
@@ -243,10 +274,7 @@ fn create_output(display: &DisplayHandle, resolution: Resolution) -> Output {
             model: "virtual".into(),
         },
     );
-    let mode = Mode {
-        size: geometry::physical_size(resolution),
-        refresh: REFRESH_MHZ,
-    };
+    let mode = output_mode(resolution);
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
@@ -256,4 +284,11 @@ fn create_output(display: &DisplayHandle, resolution: Resolution) -> Output {
     output.set_preferred(mode);
     output.create_global::<State>(display);
     output
+}
+
+fn output_mode(resolution: Resolution) -> Mode {
+    Mode {
+        size: geometry::physical_size(resolution),
+        refresh: REFRESH_MHZ,
+    }
 }

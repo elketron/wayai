@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::AppId;
+use crate::{AppId, Resolution};
 
 /// How to start an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +12,8 @@ pub struct LaunchSpec {
     pub env: Vec<(String, String)>,
     /// Working directory; wayai's own if `None`.
     pub cwd: Option<PathBuf>,
+    /// Screen size while this app is visible; the session's resolution if `None`.
+    pub resolution: Option<Resolution>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub struct AppInfo {
     pub command: String,
     pub pid: u32,
     pub status: AppStatus,
+    /// Screen size while this app is visible.
+    pub resolution: Resolution,
     /// Whether one of the app's windows is the one on screen.
     pub visible: bool,
     /// Title of the app's topmost window, if it has one.

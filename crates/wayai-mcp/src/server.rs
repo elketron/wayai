@@ -158,11 +158,20 @@ impl WayaiServer {
                        it opens a window. Returns its id for logs, kill and restart."
     )]
     async fn launch(&self, Parameters(params): Parameters<LaunchParams>) -> ToolResult {
+        let resolution = match params
+            .resolution
+            .map(|r| r.parse::<Resolution>())
+            .transpose()
+        {
+            Ok(resolution) => resolution,
+            Err(err) => return failure(err),
+        };
         let spec = LaunchSpec {
             command: params.command,
             args: params.args,
             env: params.env.into_iter().collect(),
             cwd: params.cwd.map(PathBuf::from),
+            resolution,
         };
         let info = request(self.sink.as_ref(), |reply| Command::Launch(spec, reply)).await;
         app_result(info)

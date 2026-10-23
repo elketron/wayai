@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 
 use smithay::reexports::calloop::RegistrationToken;
-use wayai_core::{AppId, AppLogs, AppStatus, LaunchSpec};
+use wayai_core::{AppId, AppLogs, AppStatus, LaunchSpec, Resolution};
 
 use super::exit_waiter::ExitWaiter;
 use super::log_buffer::LogBuffer;
@@ -11,6 +11,8 @@ use super::log_buffer::LogBuffer;
 pub struct App {
     id: AppId,
     spec: LaunchSpec,
+    /// The output size while the app is visible.
+    resolution: Resolution,
     /// `WAYLAND_DISPLAY` for this app's socket.
     socket: OsString,
     /// The socket's event source, removed when the app is forgotten.
@@ -27,6 +29,7 @@ impl App {
     pub fn started(
         id: AppId,
         spec: LaunchSpec,
+        resolution: Resolution,
         socket: OsString,
         socket_token: RegistrationToken,
         pid: u32,
@@ -34,6 +37,7 @@ impl App {
         Self {
             id,
             spec,
+            resolution,
             socket,
             socket_token,
             run: 0,
@@ -51,6 +55,10 @@ impl App {
 
     pub fn spec(&self) -> &LaunchSpec {
         &self.spec
+    }
+
+    pub fn resolution(&self) -> Resolution {
+        self.resolution
     }
 
     pub fn socket(&self) -> &OsStr {

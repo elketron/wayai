@@ -36,7 +36,9 @@ test-client/         small SCTK Wayland client that draws known patterns and log
 - **MCP transport:** streamable HTTP, bound to localhost by default.
 - **Renderer (v1):** smithay's Pixman software renderer, headless. Screenshots are read from
   the compositor's own framebuffer. GPU/GLES is v2.
-- **Output:** virtual output, default 1280x800, configurable per session via CLI flag.
+- **Output:** one virtual output, default 1280x800 (`--resolution`). `launch` can give an app
+  its own resolution; the output switches to the visible app's resolution, so screenshots
+  and input always map 1:1 to that app (a portrait phone app gets a portrait screen).
 - **Input:** injected directly into a smithay `Seat` owned by the agent, not through the
   virtual-keyboard/pointer protocols. The agent cursor is a render element drawn into the
   framebuffer. The keyboard uses a fixed US layout; text outside it is typed on generated

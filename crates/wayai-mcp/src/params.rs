@@ -99,6 +99,10 @@ pub struct LaunchParams {
     pub env: BTreeMap<String, String>,
     /// Working directory (default: wayai's own).
     pub cwd: Option<String>,
+    /// Screen size while this app is visible, as `WIDTHxHEIGHT`, e.g. "1080x1920" for a
+    /// portrait phone app (default: the session's). The screen switches size with the
+    /// visible app, so screenshots and clicks always map 1:1 to it.
+    pub resolution: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

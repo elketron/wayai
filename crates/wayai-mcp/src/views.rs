@@ -10,6 +10,8 @@ pub struct AppView {
     pub pid: u32,
     /// "running", "exited with code N" or "killed by signal N".
     pub status: String,
+    /// Screen size while this app is visible, as `WIDTHxHEIGHT`.
+    pub resolution: String,
     pub visible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -24,6 +26,7 @@ pub fn app_view(info: &AppInfo) -> AppView {
         command: info.command.clone(),
         pid: info.pid,
         status: status_text(info.status),
+        resolution: info.resolution.to_string(),
         visible: info.visible,
         title: info.title.clone(),
         window_size: info.size.map(|(w, h)| format!("{w}x{h}")),

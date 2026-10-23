@@ -3,9 +3,9 @@ use smithay::utils::{Logical, Rectangle};
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XwmHandler};
 
-use crate::apps;
 use crate::state::State;
 use crate::x11_app::X11App;
+use crate::{apps, window_stack};
 
 impl XwmHandler for State {
     fn xwm_state(&mut self, _: XwmId) -> &mut X11Wm {
@@ -25,10 +25,6 @@ impl XwmHandler for State {
             tracing::warn!(%err, "could not map X11 window");
             return;
         }
-        let _ = surface.set_fullscreen(true);
-        if let Err(err) = surface.configure(self.output_rect()) {
-            tracing::warn!(%err, "could not configure X11 window");
-        }
         // The X-Resource pid is the real client; _NET_WM_PID is only what the app claims.
         let pid = self
             .x11_clients
@@ -42,6 +38,10 @@ impl XwmHandler for State {
             ?app,
             "X11 window mapped"
         );
+        let _ = surface.set_fullscreen(true);
+        if let Err(err) = surface.configure(self.output_rect(app)) {
+            tracing::warn!(%err, "could not configure X11 window");
+        }
         let window = Window::new_x11_window(surface);
         window.user_data().insert_if_missing(|| X11App(app));
         self.windows.add_pending(window);
@@ -82,7 +82,11 @@ impl XwmHandler for State {
         if surface.is_override_redirect() {
             return;
         }
-        let _ = surface.configure(self.output_rect());
+        let app = self
+            .windows
+            .find_x11(&surface)
+            .and_then(window_stack::app_of);
+        let _ = surface.configure(self.output_rect(app));
     }
 
     fn configure_notify(

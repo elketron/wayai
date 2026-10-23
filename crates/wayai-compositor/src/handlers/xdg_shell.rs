@@ -7,6 +7,9 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 
+use smithay::reexports::wayland_server::Resource;
+
+use crate::client_state::ClientState;
 use crate::geometry;
 use crate::state::State;
 
@@ -18,7 +21,11 @@ impl XdgShellHandler for State {
     /// Every toplevel fills the output, so screenshot coordinates equal input coordinates.
     /// The configure itself is sent on the surface's first commit.
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let size = geometry::logical_size(self.resolution);
+        let app = surface
+            .wl_surface()
+            .client()
+            .and_then(|client| client.get_data::<ClientState>().and_then(|data| data.app));
+        let size = geometry::logical_size(self.resolution_of(app));
         surface.with_pending_state(|state| {
             state.size = Some(size);
             state.states.set(xdg_toplevel::State::Fullscreen);
