@@ -4,6 +4,7 @@
 //! the virtual output, the Pixman renderer, the agent seat and the app stack. It receives
 //! [`wayai_core::Command`]s over a channel and never sees MCP types.
 
+mod apps;
 mod client_state;
 mod config;
 mod cursor;
@@ -14,6 +15,7 @@ mod handle;
 mod handlers;
 mod input;
 mod loop_data;
+mod loop_wiring;
 mod output_renderer;
 mod running;
 mod spawn;

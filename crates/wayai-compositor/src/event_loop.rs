@@ -13,8 +13,10 @@ use smithay::reexports::wayland_server::Display;
 use smithay::wayland::socket::ListeningSocketSource;
 use wayai_core::Command;
 
+use crate::apps::{self, ProcessEvent};
 use crate::client_state::ClientState;
 use crate::loop_data::LoopData;
+use crate::loop_wiring::LoopWiring;
 use crate::state::State;
 use crate::{CompositorConfig, CompositorError};
 
@@ -64,17 +66,20 @@ fn setup(
 ) -> Result<(LoopData, Sender<Command>, OsString), CompositorError> {
     let mut display =
         Display::<State>::new().map_err(|err| CompositorError::Display(err.to_string()))?;
-    let state = State::new(
-        &display.handle(),
-        event_loop.get_signal(),
-        config.resolution,
-    )?;
     let handle = event_loop.handle();
-
     let socket_name = insert_socket(&handle, config.socket_name.as_deref())?;
     insert_display(&handle, &mut display)?;
     let sender = insert_commands(&handle)?;
     insert_frame_timer(&handle)?;
+    let process_events = insert_process_events(&handle)?;
+
+    let wiring = LoopWiring {
+        handle,
+        signal: event_loop.get_signal(),
+        process_events,
+        socket_name: socket_name.clone(),
+    };
+    let state = State::new(&display.handle(), wiring, config.resolution)?;
 
     tracing::info!(socket = ?socket_name, resolution = %config.resolution, "compositor ready");
     Ok((LoopData { state, display }, sender, socket_name))
@@ -131,6 +136,20 @@ fn insert_commands(
         .insert_source(commands, |event, (), data| match event {
             Event::Msg(command) => data.state.handle_command(command),
             Event::Closed => data.state.stop(),
+        })
+        .map_err(|err| CompositorError::EventLoop(err.to_string()))?;
+    Ok(sender)
+}
+
+fn insert_process_events(
+    handle: &LoopHandle<'static, LoopData>,
+) -> Result<Sender<ProcessEvent>, CompositorError> {
+    let (sender, events) = channel::channel();
+    handle
+        .insert_source(events, |event, (), data| {
+            if let Event::Msg(event) = event {
+                apps::commands::on_process_event(&mut data.state, event);
+            }
         })
         .map_err(|err| CompositorError::EventLoop(err.to_string()))?;
     Ok(sender)

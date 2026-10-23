@@ -1,4 +1,4 @@
-use crate::{CommandError, InputAction, Screenshot};
+use crate::{AppId, AppInfo, AppLogs, CommandError, InputAction, LaunchSpec, Screenshot};
 
 /// Where the compositor sends the result of a [`Command`].
 pub type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
@@ -10,4 +10,19 @@ pub enum Command {
     Screenshot(Reply<Screenshot>),
     /// Inject pointer or keyboard input as the agent. Never touches the host's real devices.
     Input(InputAction, Reply<()>),
+    /// Start an app on top of the stack. Replies once the process is spawned, before it has
+    /// necessarily drawn anything.
+    Launch(LaunchSpec, Reply<AppInfo>),
+    /// Every app launched this session, running or exited, oldest first.
+    ListApps(Reply<Vec<AppInfo>>),
+    /// The last `lines` lines of an app's stdout and stderr (everything kept if `None`).
+    Logs {
+        id: AppId,
+        lines: Option<usize>,
+        reply: Reply<AppLogs>,
+    },
+    /// Stop an app and its child processes. Replies once it has exited.
+    Kill(AppId, Reply<AppInfo>),
+    /// Stop an app if it is running, then start it again with the same id and spec.
+    Restart(AppId, Reply<AppInfo>),
 }

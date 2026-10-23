@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use smithay::desktop::{PopupManager, Space, Window};
@@ -5,7 +6,8 @@ use smithay::input::keyboard::KeyboardHandle;
 use smithay::input::pointer::PointerHandle;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-use smithay::reexports::calloop::LoopSignal;
+use smithay::reexports::calloop::channel::Sender;
+use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::utils::{SERIAL_COUNTER, Transform};
 use smithay::wayland::compositor::CompositorState;
@@ -16,8 +18,11 @@ use smithay::wayland::shm::ShmState;
 use wayai_core::{Command, CommandError, Resolution};
 
 use crate::CompositorError;
+use crate::apps::{self, AppRegistry, ProcessEvent};
 use crate::geometry;
 use crate::input::{self, KeyLookup};
+use crate::loop_data::LoopData;
+use crate::loop_wiring::LoopWiring;
 use crate::output_renderer::OutputRenderer;
 use crate::window_stack::WindowStack;
 
@@ -53,6 +58,10 @@ pub struct State {
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub windows: WindowStack,
+    pub apps: AppRegistry,
+    pub loop_handle: LoopHandle<'static, LoopData>,
+    pub process_events: Sender<ProcessEvent>,
+    pub socket_name: OsString,
     pub output: Output,
     pub resolution: Resolution,
     renderer: OutputRenderer,
@@ -63,7 +72,7 @@ pub struct State {
 impl State {
     pub fn new(
         display: &DisplayHandle,
-        loop_signal: LoopSignal,
+        wiring: LoopWiring,
         resolution: Resolution,
     ) -> Result<Self, CompositorError> {
         let output = create_output(display, resolution);
@@ -93,10 +102,14 @@ impl State {
             space,
             popups: PopupManager::default(),
             windows: WindowStack::default(),
+            apps: AppRegistry::default(),
+            loop_handle: wiring.handle,
+            process_events: wiring.process_events,
+            socket_name: wiring.socket_name,
             output,
             resolution,
             renderer,
-            loop_signal,
+            loop_signal: wiring.signal,
             started: Instant::now(),
         })
     }
@@ -113,14 +126,25 @@ impl State {
                 let _ = reply.send(result);
             }
             Command::Input(action, reply) => {
-                let result = input::apply(self, action);
-                let _ = reply.send(result);
+                let _ = reply.send(input::apply(self, action));
             }
+            Command::Launch(spec, reply) => {
+                let _ = reply.send(apps::commands::launch(self, spec));
+            }
+            Command::ListApps(reply) => {
+                let _ = reply.send(Ok(apps::commands::list(self)));
+            }
+            Command::Logs { id, lines, reply } => {
+                let _ = reply.send(apps::commands::logs(self, id, lines));
+            }
+            Command::Kill(id, reply) => apps::commands::kill(self, id, reply),
+            Command::Restart(id, reply) => apps::commands::restart(self, id, reply),
         }
     }
 
     pub fn stop(&self) {
         tracing::info!("all compositor handles dropped, stopping");
+        apps::commands::terminate_all(self);
         self.loop_signal.stop();
     }
 

@@ -1,6 +1,10 @@
 //! Helpers for end-to-end tests: a real compositor plus the real `test-client`.
 
-#![allow(dead_code, reason = "each test binary uses a different subset")]
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "each test binary uses a different subset"
+)]
 
 mod client_process;
 
@@ -9,7 +13,10 @@ use std::time::{Duration, Instant};
 
 pub use client_process::ClientProcess;
 use wayai_compositor::{CompositorConfig, CompositorHandle, RunningCompositor};
-use wayai_core::{Command, CommandError, InputAction, Resolution, Screenshot, request_blocking};
+use wayai_core::{
+    AppId, AppInfo, AppLogs, Command, CommandError, InputAction, LaunchSpec, Resolution,
+    Screenshot, request_blocking,
+};
 
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -45,6 +52,69 @@ pub fn wait_for_screenshot(
             Instant::now() < deadline,
             "screenshot never became ready; top-left pixel is {:?}",
             shot.pixel(0, 0)
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+pub fn spec(command: &str, args: &[&str]) -> LaunchSpec {
+    LaunchSpec {
+        command: command.to_owned(),
+        args: args.iter().map(|&arg| arg.to_owned()).collect(),
+        env: Vec::new(),
+        cwd: None,
+    }
+}
+
+/// Runs a shell snippet as an app.
+pub fn shell(script: &str) -> LaunchSpec {
+    spec("sh", &["-c", script])
+}
+
+pub fn test_client_spec() -> LaunchSpec {
+    spec(env!("CARGO_BIN_EXE_test-client"), &[])
+}
+
+pub fn launch(handle: &CompositorHandle, spec: LaunchSpec) -> Result<AppInfo, CommandError> {
+    request_blocking(handle, |reply| Command::Launch(spec, reply))
+}
+
+pub fn list_apps(handle: &CompositorHandle) -> Vec<AppInfo> {
+    request_blocking(handle, Command::ListApps).expect("list_apps succeeds")
+}
+
+pub fn logs(handle: &CompositorHandle, id: AppId) -> Result<AppLogs, CommandError> {
+    request_blocking(handle, |reply| Command::Logs {
+        id,
+        lines: None,
+        reply,
+    })
+}
+
+pub fn kill(handle: &CompositorHandle, id: AppId) -> Result<AppInfo, CommandError> {
+    request_blocking(handle, |reply| Command::Kill(id, reply))
+}
+
+pub fn restart(handle: &CompositorHandle, id: AppId) -> Result<AppInfo, CommandError> {
+    request_blocking(handle, |reply| Command::Restart(id, reply))
+}
+
+/// Polls `list_apps` until app `id` satisfies `ready`, or panics after a timeout.
+pub fn wait_for_app(
+    handle: &CompositorHandle,
+    id: AppId,
+    ready: impl Fn(&AppInfo) -> bool,
+) -> AppInfo {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let apps = list_apps(handle);
+        let app = apps.iter().find(|app| app.id == id).expect("app is listed");
+        if ready(app) {
+            return app.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "app never became ready: {app:#?}"
         );
         thread::sleep(POLL_INTERVAL);
     }

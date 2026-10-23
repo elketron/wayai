@@ -1,6 +1,12 @@
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+use wayai_core::AppId;
+
+use crate::client_state::ClientState;
 
 /// All toplevel windows, oldest first. The last one is the only visible window.
 #[derive(Debug, Default)]
@@ -30,4 +36,31 @@ impl WindowStack {
     pub fn visible(&self) -> Option<&Window> {
         self.windows.last()
     }
+
+    /// The app's highest window in the stack.
+    pub fn topmost_of_app(&self, app: AppId) -> Option<&Window> {
+        self.windows
+            .iter()
+            .rev()
+            .find(|window| app_of(window) == Some(app))
+    }
+}
+
+/// The app whose socket the window's client connected through.
+pub fn app_of(window: &Window) -> Option<AppId> {
+    let client = window.toplevel()?.wl_surface().client()?;
+    client.get_data::<ClientState>()?.app
+}
+
+pub fn title_of(window: &Window) -> Option<String> {
+    let toplevel = window.toplevel()?;
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        data.lock().ok()?.title.clone()
+    })
+}
+
+pub fn size_of(window: &Window) -> Option<(u32, u32)> {
+    let size = window.geometry().size;
+    Some((u32::try_from(size.w).ok()?, u32::try_from(size.h).ok()?))
 }

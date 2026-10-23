@@ -2,6 +2,7 @@
 //!
 //! Depends on neither smithay nor tokio, so both sides can use it freely.
 
+mod app;
 mod app_id;
 mod command;
 mod command_sink;
@@ -13,6 +14,7 @@ mod resolution;
 mod screen_point;
 mod screenshot;
 
+pub use app::{AppInfo, AppLogs, AppStatus, LaunchSpec};
 pub use app_id::AppId;
 pub use command::{Command, Reply};
 pub use command_sink::CommandSink;

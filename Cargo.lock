@@ -1590,6 +1590,7 @@ dependencies = [
 name = "wayai-compositor"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "smithay",
  "thiserror 2.0.21",
  "tracing",

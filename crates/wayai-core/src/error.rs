@@ -51,4 +51,10 @@ pub enum CommandError {
     UnknownKey(String),
     #[error("cannot type {0:?}: not on the keyboard layout; nothing was typed")]
     UntypableText(String),
+    #[error("no app with id {0}; call list_apps to see the ids that exist")]
+    UnknownApp(crate::AppId),
+    #[error("could not start {command:?}: {reason}")]
+    SpawnFailed { command: String, reason: String },
+    #[error("{max} apps are already running; kill one before launching another")]
+    TooManyApps { max: usize },
 }
