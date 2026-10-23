@@ -22,15 +22,18 @@ use crate::assertion::{self, Expectation, Verdict};
 use crate::golden::Golden;
 use crate::golden_store::{self, GoldenStore};
 use crate::image;
+use crate::lookup::{Lookup, SourceChoice};
 use crate::params::{
-    AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, DragParams,
-    FrameStatsParams, KeyParams, LaunchParams, LogsParams, PinchParams, PointParams,
-    RecordingParams, ReplayParams, ReplyAnnotationParams, SaveGoldenParams, ScreenshotParams,
-    ScrollParams, SwipeParams, TypeTextParams, WaitForChangeParams, WaitParams,
-    WaitUntilSettledParams,
+    AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, ClickTextParams,
+    DragParams, FindTextParams, FrameStatsParams, KeyParams, LaunchParams, LogsParams, PinchParams,
+    PointParams, RecordingParams, ReplayParams, ReplyAnnotationParams, SaveGoldenParams,
+    ScreenshotParams, ScrollParams, SourceParam, SwipeParams, TypeTextParams, WaitForChangeParams,
+    WaitParams, WaitUntilSettledParams,
 };
 use crate::replay::{self, ReplayOptions, ReplayReport};
 use crate::shared::Shared;
+use crate::text_choice;
+use crate::text_finder::TextFinder;
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
 use crate::wait::{self, SettleOutcome, WaitOutcome};
@@ -86,6 +89,7 @@ pub struct WayaiServer {
     annotations: Arc<AnnotationStore>,
     goldens: Arc<GoldenStore>,
     recorder: Recorder,
+    finder: TextFinder,
     tool_router: ToolRouter<Self>,
 }
 
@@ -98,6 +102,7 @@ impl WayaiServer {
             annotations: shared.annotations,
             goldens: shared.goldens,
             recorder: shared.recorder,
+            finder: shared.finder,
             tool_router: Self::tool_router(),
         }
     }
@@ -169,6 +174,86 @@ impl WayaiServer {
         let done = format!("Dragged from {from} to {to}.");
         self.input(InputAction::Drag { from, to, button }, done)
             .await
+    }
+
+    #[tool(
+        description = "Find UI elements by their text, e.g. a button or menu label: in the \
+                       visible app's accessibility tree (exact names and roles) when it has \
+                       one, else by OCR of the screen. Returns each match's box and center, \
+                       best first. Use it to locate things without guessing pixels."
+    )]
+    async fn find_text(&self, Parameters(params): Parameters<FindTextParams>) -> ToolResult {
+        let lookup = match self
+            .lookup(&params.text, params.role.as_deref(), params.source)
+            .await
+        {
+            Ok(lookup) => lookup,
+            Err(err) => return failure(err),
+        };
+        let matches: Vec<views::FoundView> = lookup
+            .found
+            .iter()
+            .enumerate()
+            .map(|(i, found)| views::found_view(i + 1, found))
+            .collect();
+        json(&json_value!({
+            "source": lookup.source.map(views::source_name),
+            "matches": matches,
+            "notes": lookup.notes,
+        }))
+    }
+
+    #[tool(
+        description = "Click a UI element by its text, e.g. click_text(text: \"Save\"): finds \
+                       it like find_text and clicks its center. Exact matches beat partial \
+                       ones and an open menu's items beat the rest; if several still fit, it \
+                       lists them so you can pass index or role."
+    )]
+    async fn click_text(&self, Parameters(params): Parameters<ClickTextParams>) -> ToolResult {
+        let lookup = match self
+            .lookup(&params.text, params.role.as_deref(), params.source)
+            .await
+        {
+            Ok(lookup) => lookup,
+            Err(err) => return failure(err),
+        };
+        let chosen = match text_choice::choose(&lookup.found, params.index, &params.text) {
+            Ok(chosen) => &lookup.found[chosen],
+            Err(err) => return failure(with_notes(err, &lookup)),
+        };
+        let at = views::center(chosen.element.region);
+        let button = mouse_button(params.button);
+        let done = format!("Clicked {} at {at}.", views::describe(&chosen.element));
+        self.input(InputAction::Click { at, button }, done).await
+    }
+
+    /// Looks `text` up and keeps the matches with `role`, if given.
+    async fn lookup(
+        &self,
+        text: &str,
+        role: Option<&str>,
+        source: SourceParam,
+    ) -> Result<Lookup, String> {
+        if text.trim().is_empty() {
+            return Err("text is empty; give the label to look for".to_owned());
+        }
+        let choice = match source {
+            SourceParam::Auto => SourceChoice::Auto,
+            SourceParam::Accessibility => SourceChoice::Accessibility,
+            SourceParam::Ocr => SourceChoice::Ocr,
+        };
+        let mut lookup = self.finder.find(self.sink.as_ref(), text, choice).await?;
+        if let Some(role) = role {
+            let role = role.trim();
+            lookup.found.retain(|found| {
+                found
+                    .element
+                    .role
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(role))
+            });
+        }
+        Ok(lookup)
     }
 
     #[tool(
@@ -768,6 +853,7 @@ impl WayaiServer {
             "drag" => run!(drag),
             "scroll" => run!(scroll),
             "tap" => run!(tap),
+            "click_text" => run!(click_text),
             "swipe" => run!(swipe),
             "pinch" => run!(pinch),
             "move" => run!(move_pointer),
@@ -880,6 +966,14 @@ impl ServerHandler for WayaiServer {
             .with_server_info(Implementation::new("wayai", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
+}
+
+/// `message`, followed by how the lookup went when that explains it.
+fn with_notes(message: String, lookup: &Lookup) -> String {
+    if lookup.notes.is_empty() {
+        return message;
+    }
+    format!("{message} ({})", lookup.notes.join("; "))
 }
 
 /// `ms` as seconds with one decimal, e.g. "12.3 s".

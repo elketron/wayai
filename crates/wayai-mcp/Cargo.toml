@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 wayai-core.workspace = true
 wayai-record.workspace = true
+wayai-find.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true

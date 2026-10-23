@@ -12,6 +12,9 @@ pub struct CompositorConfig {
     pub xwayland: bool,
     /// What composites the output.
     pub renderer: RendererChoice,
+    /// Environment variables for every launched app, e.g. the accessibility bus. A launch's
+    /// own variables override them.
+    pub app_env: Vec<(String, String)>,
 }
 
 /// What composites the output. With a GPU, clients can also hand over GPU buffers (dmabufs)

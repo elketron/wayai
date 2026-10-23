@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
@@ -67,6 +68,9 @@ pub struct TestClient {
     animated: u32,
     square: Option<(i32, i32)>,
     size: (u32, u32),
+    /// The window size for the accessibility tree (`--a11y`), which reads it from another
+    /// thread.
+    shared_size: Arc<Mutex<(u32, u32)>>,
     /// The clipboard source while this client owns the clipboard.
     copied: Option<CopyPasteSource>,
     /// Opened on a right click, with a grab; at most one at a time.
@@ -120,11 +124,16 @@ impl TestClient {
             animated: 0,
             square: None,
             size: (FALLBACK_SIDE, FALLBACK_SIDE),
+            shared_size: Arc::new(Mutex::new((FALLBACK_SIDE, FALLBACK_SIDE))),
             copied: None,
             popup: None,
             popup_focused: false,
             exit: false,
         })
+    }
+
+    pub fn size_handle(&self) -> Arc<Mutex<(u32, u32)>> {
+        Arc::clone(&self.shared_size)
     }
 
     pub fn should_exit(&self) -> bool {
@@ -228,6 +237,10 @@ impl TestClient {
 
     fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {
         self.size = (width, height);
+        *self
+            .shared_size
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (width, height);
         let (w, h) = (i32::try_from(width)?, i32::try_from(height)?);
         self.commit_frame(qh, &[(0, 0, w, h)])?;
         emit(&ClientEvent::Drew { width, height });

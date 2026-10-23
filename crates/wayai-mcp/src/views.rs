@@ -2,6 +2,9 @@
 
 use std::time::{Duration, SystemTime};
 
+use wayai_core::{Region, ScreenPoint};
+use wayai_find::{Element, Found, MatchKind, Source};
+
 use serde::Serialize;
 use wayai_core::{AgentReply, Annotation, AppInfo, AppLogs, AppStatus, FrameStats, StoredBatch};
 
@@ -212,4 +215,80 @@ fn rect(region: wayai_core::Region) -> (u32, u32, u32, u32) {
     let origin = region.origin();
     let size = region.size();
     (origin.x(), origin.y(), size.width(), size.height())
+}
+
+#[derive(Debug, Serialize)]
+pub struct FoundView {
+    /// Number to pass to `click_text` as index.
+    pub index: usize,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// "accessibility" or "ocr".
+    pub source: &'static str,
+    /// The whole text matches, not just part of it.
+    pub exact: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_popup: bool,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Where `click_text` clicks.
+    pub center: [u32; 2],
+}
+
+pub fn found_view(index: usize, found: &Found) -> FoundView {
+    let element = &found.element;
+    let (origin, size) = (element.region.origin(), element.region.size());
+    let center = center(element.region);
+    FoundView {
+        index,
+        text: element.text.clone(),
+        role: element.role.clone(),
+        source: source_name(element.source),
+        exact: found.kind == MatchKind::Exact,
+        in_popup: element.in_popup,
+        x: origin.x(),
+        y: origin.y(),
+        width: size.width(),
+        height: size.height(),
+        center: [center.x(), center.y()],
+    }
+}
+
+/// One match as a line of text, e.g. `2. menu item "New" at 218x29 at (4, 33)`.
+pub fn found_line(index: usize, found: &Found) -> String {
+    format!(
+        "{index}. {} at {}",
+        describe(&found.element),
+        found.element.region
+    )
+}
+
+/// What an element is, e.g. `menu item "New" (in a menu)` or `text "Save" (OCR)`.
+pub fn describe(element: &Element) -> String {
+    let kind = element.role.as_deref().unwrap_or("text");
+    let context = match (element.source, element.in_popup) {
+        (Source::Ocr, _) => " (OCR)",
+        (Source::Accessibility, true) => " (in a menu)",
+        (Source::Accessibility, false) => "",
+    };
+    format!("{kind} {:?}{context}", element.text)
+}
+
+/// The middle of a region: where clicking it lands.
+pub fn center(region: Region) -> ScreenPoint {
+    let (origin, size) = (region.origin(), region.size());
+    ScreenPoint::new(
+        origin.x() + size.width() / 2,
+        origin.y() + size.height() / 2,
+    )
+}
+
+pub fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Accessibility => "accessibility",
+        Source::Ocr => "ocr",
+    }
 }

@@ -180,6 +180,44 @@ pub struct AssertScreenParams {
     pub timeout_ms: Option<u64>,
 }
 
+/// Where to look for text.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceParam {
+    /// The accessibility tree when the app has a match, else OCR (default).
+    #[default]
+    Auto,
+    /// Only the accessibility tree: exact names and roles.
+    Accessibility,
+    /// Only text recognized on screen.
+    Ocr,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindTextParams {
+    /// The text to look for, e.g. a button or menu label. Case and a trailing ellipsis are
+    /// ignored.
+    pub text: String,
+    /// Only elements with this accessible role, e.g. "push button", "menu item", "check box".
+    pub role: Option<String>,
+    #[serde(default)]
+    pub source: SourceParam,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ClickTextParams {
+    /// The text of what to click, e.g. "Save" or "Open File".
+    pub text: String,
+    /// Only elements with this accessible role, e.g. "push button" or "menu item".
+    pub role: Option<String>,
+    /// Which match to click when several fit, as numbered by `find_text` (from 1).
+    pub index: Option<usize>,
+    #[serde(default)]
+    pub button: ButtonParam,
+    #[serde(default)]
+    pub source: SourceParam,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordingParams {
     /// Name of the recording: letters, digits, '-', '_' and '.'.

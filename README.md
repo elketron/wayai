@@ -39,6 +39,8 @@ Options:
 | `--renderer auto\|gpu\|software` | `auto` | GLES on a GPU, or Pixman on the CPU |
 | `--render-node PATH` | | Pick a GPU, e.g. `/dev/dri/renderD128` |
 | `--no-xwayland` | | Wayland apps only |
+| `--no-a11y` | | Do not run the private accessibility bus |
+| `--ocr-lang LANG` | `eng` | Tesseract language for finding text by OCR |
 | `--goldens DIR` | `~/.local/share/wayai/goldens` | Where golden screenshots are kept |
 | `--recordings DIR` | `~/.local/share/wayai/recordings` | Where session recordings are kept |
 | `--record NAME` | | Record the session from the start |
@@ -53,6 +55,7 @@ Options:
 | `launch`, `list_apps`, `switch_to`, `kill`, `restart`, `logs` | Start apps and manage the app stack; read an app's stdout/stderr, including after a crash |
 | `screenshot` | The screen, optionally scaled or cropped |
 | `click`, `double_click`, `drag`, `scroll`, `move` | Pointer input at screen pixels |
+| `find_text`, `click_text` | Find or click UI by its text ("Save", "File") through the accessibility tree, OCR as fallback |
 | `tap`, `swipe`, `pinch` | Touch gestures, multi-touch included (e.g. for the Android emulator) |
 | `type_text`, `key` | Keyboard input, including text outside the US layout |
 | `wait`, `wait_for_change`, `wait_until_settled` | Pause, wait until the screen changes, or until it stops changing |

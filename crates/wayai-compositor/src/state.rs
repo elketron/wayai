@@ -103,6 +103,8 @@ pub struct State {
     pub socket_name: OsString,
     pub output: Output,
     pub display_handle: DisplayHandle,
+    /// Extra environment for launched apps; see `CompositorConfig::app_env`.
+    pub app_env: Vec<(String, String)>,
     /// The output's current size: the visible app's resolution.
     pub resolution: Resolution,
     /// The session's resolution, for apps launched without one.
@@ -177,6 +179,7 @@ impl State {
             socket_name: wiring.socket_name,
             output,
             display_handle: display.clone(),
+            app_env: Vec::new(),
             resolution,
             default_resolution: resolution,
             arriving: None,

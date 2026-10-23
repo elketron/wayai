@@ -1,6 +1,7 @@
 //! The test clients' command line:
 //!
 //! - `--copy TEXT` puts TEXT on the clipboard; `--paste` reads it once.
+//! - `--a11y` publishes a small accessibility tree on `AT_SPI_BUS_ADDRESS`.
 //! - `--animate N` redraws N more frames after the first, one per frame callback, moving a
 //!   square of `--damage-side S` pixels (default 40) and damaging only where it was and is.
 
@@ -11,6 +12,7 @@ use crate::clipboard::ClipboardTask;
 pub struct Options {
     pub clipboard: ClipboardTask,
     pub animation: Option<Animation>,
+    pub a11y: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +29,7 @@ pub fn from_args() -> Result<Options> {
     let mut options = Options {
         clipboard: ClipboardTask::None,
         animation: None,
+        a11y: false,
     };
     let mut side = 40;
     let mut args = std::env::args().skip(1);
@@ -35,6 +38,7 @@ pub fn from_args() -> Result<Options> {
         match arg.as_str() {
             "--copy" => options.clipboard = ClipboardTask::Copy(value()?),
             "--paste" => options.clipboard = ClipboardTask::Paste,
+            "--a11y" => options.a11y = true,
             "--animate" => {
                 let frames = value()?.parse().context("--animate takes a frame count")?;
                 options.animation = Some(Animation { frames, side: 0 });

@@ -37,6 +37,7 @@ pub fn shared(
         annotations,
         goldens: std::sync::Arc::new(wayai_mcp::GoldenStore::new(dir.join("goldens"))),
         recorder: wayai_record::Recorder::new(dir.join("recordings")),
+        finder: wayai_mcp::TextFinder::new(None, "eng"),
     }
 }
 
@@ -53,7 +54,16 @@ pub fn compositor_with_xwayland(width: u32, height: u32) -> RunningCompositor {
 }
 
 fn spawn_compositor(width: u32, height: u32, xwayland: bool) -> RunningCompositor {
-    spawn_with(width, height, xwayland, test_renderer())
+    spawn_with(width, height, xwayland, test_renderer(), Vec::new())
+}
+
+/// A compositor without Xwayland whose launched apps get `app_env`.
+pub fn compositor_with_app_env(
+    width: u32,
+    height: u32,
+    app_env: Vec<(String, String)>,
+) -> RunningCompositor {
+    spawn_with(width, height, false, test_renderer(), app_env)
 }
 
 /// A compositor without Xwayland on a specific renderer.
@@ -62,7 +72,7 @@ pub fn compositor_with_renderer(
     height: u32,
     renderer: RendererChoice,
 ) -> RunningCompositor {
-    spawn_with(width, height, false, renderer)
+    spawn_with(width, height, false, renderer, Vec::new())
 }
 
 fn spawn_with(
@@ -70,12 +80,14 @@ fn spawn_with(
     height: u32,
     xwayland: bool,
     renderer: RendererChoice,
+    app_env: Vec<(String, String)>,
 ) -> RunningCompositor {
     wayai_compositor::spawn(CompositorConfig {
         resolution: Resolution::new(width, height).expect("test resolutions are in range"),
         socket_name: None,
         xwayland,
         renderer,
+        app_env,
     })
     .expect("compositor starts")
 }

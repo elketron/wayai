@@ -15,7 +15,8 @@ use tracing_subscriber::EnvFilter;
 use wayai_compositor::{CompositorConfig, RendererChoice};
 use wayai_core::RecordingName;
 use wayai_core::{AnnotationStore, CommandSink, Resolution};
-use wayai_mcp::{GoldenStore, Shared, WayaiServer};
+use wayai_find::A11yBus;
+use wayai_mcp::{GoldenStore, Shared, TextFinder, WayaiServer};
 use wayai_record::Recorder;
 
 /// A Wayland compositor operated by an LLM over MCP.
@@ -58,6 +59,15 @@ struct Args {
     #[arg(long, conflicts_with = "replay")]
     record: Option<String>,
 
+    /// Do not run the private accessibility bus; finding text on screen then uses OCR
+    /// only.
+    #[arg(long)]
+    no_a11y: bool,
+
+    /// Tesseract language for finding text by OCR.
+    #[arg(long, default_value = "eng")]
+    ocr_lang: String,
+
     /// Replay this recording in a fresh session as a regression test, print the report and
     /// exit: status 0 if every check passed, 1 if not. Serves no MCP or viewer.
     #[arg(long)]
@@ -95,20 +105,60 @@ async fn main() -> Result<ExitCode> {
             .clone()
             .map_or_else(|| data_dir("recordings"), Ok)?,
     );
+    // Kept alive until wayai exits; apps launched in it publish their accessibility trees
+    // there.
+    let a11y = start_a11y(args.no_a11y);
+    let session = Session {
+        renderer,
+        goldens,
+        recorder,
+        app_env: a11y.as_ref().map(A11yBus::app_env).unwrap_or_default(),
+        finder: TextFinder::new(
+            a11y.as_ref().map(|bus| bus.address().to_owned()),
+            args.ocr_lang.clone(),
+        ),
+    };
     if let Some(name) = &args.replay {
-        return replay(&args, renderer, goldens, recorder, name).await;
+        return replay(&args, session, name).await;
     }
-    run(args, renderer, goldens, recorder).await?;
+    run(args, session).await?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// The normal mode: the compositor plus MCP and the viewer, until a signal.
-async fn run(
-    args: Args,
+/// What both modes need besides the arguments.
+struct Session {
     renderer: RendererChoice,
     goldens: GoldenStore,
     recorder: Recorder,
-) -> Result<()> {
+    app_env: Vec<(String, String)>,
+    finder: TextFinder,
+}
+
+fn start_a11y(disabled: bool) -> Option<A11yBus> {
+    if disabled {
+        return None;
+    }
+    match A11yBus::start() {
+        Ok(bus) => {
+            tracing::info!(address = bus.address(), "accessibility bus ready");
+            Some(bus)
+        }
+        Err(err) => {
+            tracing::warn!(%err, "no accessibility bus; find_text and click_text use OCR only");
+            None
+        }
+    }
+}
+
+/// The normal mode: the compositor plus MCP and the viewer, until a signal.
+async fn run(args: Args, session: Session) -> Result<()> {
+    let Session {
+        renderer,
+        goldens,
+        recorder,
+        app_env,
+        finder,
+    } = session;
     let listener = TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("could not listen on {}", args.listen))?;
@@ -117,6 +167,7 @@ async fn run(
         socket_name: None,
         xwayland: !args.no_xwayland,
         renderer,
+        app_env,
     })?;
     tracing::info!(
         resolution = %args.resolution,
@@ -132,7 +183,7 @@ async fn run(
         let dir = recorder.start(name, Arc::clone(&sink), args.resolution, Vec::new())?;
         tracing::info!(dir = %dir.display(), "recording");
     }
-    let served = serve(sink, goldens, recorder, listener, shutdown).await;
+    let served = serve(sink, goldens, recorder, finder, listener, shutdown).await;
 
     tracing::info!("shutting down");
     tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
@@ -155,6 +206,7 @@ async fn serve(
     sink: Arc<dyn CommandSink>,
     goldens: GoldenStore,
     recorder: Recorder,
+    finder: TextFinder,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -170,6 +222,7 @@ async fn serve(
         annotations: Arc::clone(&annotations),
         goldens: Arc::new(goldens),
         recorder: recorder.clone(),
+        finder,
     };
     let app = wayai_mcp::router(shared, loopback_only, &shutdown).merge(wayai_viewer::router(
         sink,
@@ -193,13 +246,14 @@ async fn serve(
 
 /// `--replay`: replays a recording in a fresh compositor at its screen size and reports on
 /// stdout. A failure's difference image is saved next to the recording.
-async fn replay(
-    args: &Args,
-    renderer: RendererChoice,
-    goldens: GoldenStore,
-    recorder: Recorder,
-    name: &str,
-) -> Result<ExitCode> {
+async fn replay(args: &Args, session: Session, name: &str) -> Result<ExitCode> {
+    let Session {
+        renderer,
+        goldens,
+        recorder,
+        app_env,
+        finder,
+    } = session;
     let name = RecordingName::new(name)?;
     let timeline = wayai_record::load(recorder.root(), &name)?;
     let resolution: Resolution = timeline.meta.screen.parse()?;
@@ -208,6 +262,7 @@ async fn replay(
         socket_name: None,
         xwayland: !args.no_xwayland,
         renderer,
+        app_env,
     })?;
     let failure_image = recorder
         .root()
@@ -218,6 +273,7 @@ async fn replay(
         annotations: Arc::new(AnnotationStore::default()),
         goldens: Arc::new(goldens),
         recorder,
+        finder,
     });
     let result = server.run_replay(name.as_str()).await;
     drop(server);

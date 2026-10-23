@@ -5,6 +5,9 @@
 //!
 //! Options ([`test_client::options`]) make it use the clipboard or animate.
 
+mod a11y;
+mod a11y_box;
+mod a11y_node;
 mod client;
 
 use anyhow::{Context, Result};
@@ -30,7 +33,12 @@ fn main() -> Result<()> {
             .map(|global| global.interface)
             .collect(),
     });
-    let mut client = TestClient::new(&globals, &queue.handle(), options::from_args()?)?;
+    let options = options::from_args()?;
+    let publish_a11y = options.a11y;
+    let mut client = TestClient::new(&globals, &queue.handle(), options)?;
+    if publish_a11y {
+        a11y::serve(client.size_handle())?;
+    }
 
     while !client.should_exit() {
         queue.blocking_dispatch(&mut client)?;

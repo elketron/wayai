@@ -39,6 +39,7 @@ pub fn launch(state: &mut State, spec: LaunchSpec) -> Result<AppInfo, CommandErr
         &spec,
         &socket,
         state.x11_display,
+        &state.app_env,
         id,
         0,
         &state.process_events,
@@ -179,13 +180,20 @@ fn respawn(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
     let app = state.apps.get_mut(id).ok_or(CommandError::UnknownApp(id))?;
     let run = app.run() + 1;
     let events = &state.process_events;
-    let pid =
-        process::spawn(app.spec(), app.socket(), x11_display, id, run, events).map_err(|err| {
-            CommandError::SpawnFailed {
-                command: app.spec().command.clone(),
-                reason: err.to_string(),
-            }
-        })?;
+    let session_env = &state.app_env;
+    let pid = process::spawn(
+        app.spec(),
+        app.socket(),
+        x11_display,
+        session_env,
+        id,
+        run,
+        events,
+    )
+    .map_err(|err| CommandError::SpawnFailed {
+        command: app.spec().command.clone(),
+        reason: err.to_string(),
+    })?;
     app.restarted(pid);
     state.apps.record_restart(id);
     state.arriving = Some(id);

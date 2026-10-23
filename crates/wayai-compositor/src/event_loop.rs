@@ -88,6 +88,7 @@ fn setup(
         config.resolution,
         &config.renderer,
     )?;
+    state.app_env.clone_from(&config.app_env);
     if config.xwayland {
         xwayland::start(&mut state, &display.handle());
     }

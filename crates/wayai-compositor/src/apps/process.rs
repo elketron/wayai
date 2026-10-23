@@ -36,11 +36,13 @@ const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 const READ_CHUNK: usize = 8192;
 
 /// Starts `spec` in its own process group, connected to the Wayland `socket` and, if
-/// Xwayland runs, to X display `:x11_display`. Returns the pid.
+/// Xwayland runs, to X display `:x11_display`. `session_env` (e.g. the accessibility bus)
+/// comes after wayai's defaults and before the spec's own variables. Returns the pid.
 pub fn spawn(
     spec: &LaunchSpec,
     socket: &OsStr,
     x11_display: Option<u32>,
+    session_env: &[(String, String)],
     app: AppId,
     run: u32,
     events: &Sender<ProcessEvent>,
@@ -52,6 +54,7 @@ pub fn spawn(
         .env_remove("WAYLAND_SOCKET")
         .envs(WAYLAND_DEFAULTS)
         .env("WAYLAND_DISPLAY", socket)
+        .envs(session_env.iter().map(|(key, value)| (key, value)))
         .envs(spec.env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

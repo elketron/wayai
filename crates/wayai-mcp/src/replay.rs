@@ -18,7 +18,7 @@ use crate::{image, wait};
 
 /// After these tools, the replay waits for the screen to settle before going on, instead of
 /// copying the agent's own pauses.
-const PACED: [&str; 13] = [
+const PACED: [&str; 14] = [
     "launch",
     "click",
     "double_click",
@@ -32,6 +32,7 @@ const PACED: [&str; 13] = [
     "tap",
     "swipe",
     "pinch",
+    "click_text",
 ];
 const SETTLE_QUIET: Duration = Duration::from_millis(300);
 const SETTLE_MIN_PIXELS: u64 = 50;

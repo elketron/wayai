@@ -26,6 +26,7 @@ crates/
   wayai-mcp/         rmcp server, tool schemas, tool <-> Command translation
   wayai-viewer/      browser viewer: /view page + /view/ws JPEG frame stream, recording player
   wayai-record/      session recording: frames + timeline on disk, reading them back
+  wayai-find/        finding UI by text: private AT-SPI bus + tree walker, tesseract OCR
   wayai/             binary: CLI args, wires event loop + runtime + channel together
 test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 twin that draw known
                      patterns and log received input
@@ -76,6 +77,16 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   (`WayaiServer::replay_step`), remaps app ids from launch results, waits for the screen to
   settle after each action, compares every checkpoint with a timeout, and re-runs recorded
   `assert_screen` calls.
+- **Semantic clicking:** wayai starts a private AT-SPI bus (`dbus-daemon` with the
+  accessibility config + `at-spi2-registryd`, `--no-a11y` to skip) and gives launched apps
+  `AT_SPI_BUS_ADDRESS` plus Qt's always-on switch through `CompositorConfig::app_env`; the
+  desktop's own bus is never used. `find_text` / `click_text` walk only the showing part of
+  the visible app's tree (apps matched by process group), and use window coordinates, which
+  are screen pixels because every window fills the output from (0, 0). Without a match
+  (Chromium, Java without the ATK bridge, the emulator) they fall back to OCR with
+  `tesseract` (`--ocr-lang`, default `eng`). Exact matches beat partial ones and an open
+  popup's items beat the rest; remaining ties are listed for `index`/`role`. `click_text`
+  is replayed by text, so replays survive layout changes.
 - **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are
   read back from it. `--renderer auto` (default) composites with GLES on the first hardware
   GPU that EGL lists (opened through EGL's device platform on its render node, no GBM) and
@@ -154,7 +165,7 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 `wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
 `resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`, `save_golden`,
 `assert_screen`, `list_goldens`, `start_recording`, `stop_recording`, `list_recordings`,
-`replay`, `tap`, `swipe`, `pinch`.
+`replay`, `tap`, `swipe`, `pinch`, `find_text`, `click_text`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.
