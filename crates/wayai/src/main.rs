@@ -183,7 +183,16 @@ async fn run(args: Args, session: Session) -> Result<()> {
         let dir = recorder.start(name, Arc::clone(&sink), args.resolution, Vec::new())?;
         tracing::info!(dir = %dir.display(), "recording");
     }
-    let served = serve(sink, goldens, recorder, finder, listener, shutdown).await;
+    let served = serve(
+        sink,
+        goldens,
+        recorder,
+        finder,
+        &args.ocr_lang,
+        listener,
+        shutdown,
+    )
+    .await;
 
     tracing::info!("shutting down");
     tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
@@ -207,6 +216,7 @@ async fn serve(
     goldens: GoldenStore,
     recorder: Recorder,
     finder: TextFinder,
+    ocr_lang: &str,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -228,6 +238,7 @@ async fn serve(
         sink,
         annotations,
         recorder.clone(),
+        ocr_lang,
         loopback_only,
     ));
     tracing::info!(

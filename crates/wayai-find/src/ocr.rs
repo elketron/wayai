@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use wayai_core::{Region, Resolution, ScreenPoint};
+use wayai_core::{Region, Resolution, ScreenPoint, Screenshot};
 
 use crate::FindError;
 
@@ -20,6 +20,34 @@ const MAX_GAP: f64 = 1.2;
 pub struct Word {
     pub text: String,
     pub region: Region,
+}
+
+/// Recognizes the text on a screenshot; see [`read`].
+///
+/// # Errors
+/// As [`read`], or the screenshot cannot be encoded.
+pub async fn read_screenshot(shot: &Screenshot, lang: &str) -> Result<Vec<Vec<Word>>, FindError> {
+    let png = png_of(shot).map_err(|err| FindError::Ocr(err.to_string()))?;
+    read(&png, lang).await
+}
+
+/// The screenshot as an RGB PNG, which is what tesseract reads best.
+fn png_of(shot: &Screenshot) -> Result<Vec<u8>, png::EncodingError> {
+    let rgb: Vec<u8> = shot
+        .rgba()
+        .chunks_exact(4)
+        .flat_map(|pixel| &pixel[..3])
+        .copied()
+        .collect();
+    let size = shot.resolution();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, size.width(), size.height());
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&rgb)?;
+    writer.finish()?;
+    Ok(bytes)
 }
 
 /// Recognizes the text in a PNG and returns it as runs of words, each left to right.

@@ -90,7 +90,9 @@ pub fn rank(found: &mut [Found]) {
     });
 }
 
-fn joined(words: &[Word]) -> String {
+/// The words' text, space separated.
+#[must_use]
+pub fn joined(words: &[Word]) -> String {
     let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
     texts.join(" ")
 }
@@ -109,7 +111,11 @@ fn ocr_found(text: String, words: &[Word], kind: MatchKind) -> Found {
 }
 
 /// The box around `words` (never empty).
-fn bounds(words: &[Word]) -> Region {
+///
+/// # Panics
+/// Never: a 1x1 size, the fallback for no words, is always valid.
+#[must_use]
+pub fn bounds(words: &[Word]) -> Region {
     let left = words
         .iter()
         .map(|w| w.region.origin().x())

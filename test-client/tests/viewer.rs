@@ -22,7 +22,7 @@ async fn serve_viewer(sink: Arc<dyn CommandSink>) -> std::net::SocketAddr {
         .expect("a bound listener has an address");
     let store = Arc::new(wayai_core::AnnotationStore::default());
     let recorder = wayai_record::Recorder::new(std::env::temp_dir().join("wayai-test-unused"));
-    let app = wayai_viewer::router(sink, store, recorder, true);
+    let app = wayai_viewer::router(sink, store, recorder, "eng", true);
     tokio::spawn(async move { axum::serve(listener, app).await });
     address
 }
@@ -112,11 +112,18 @@ async fn refuses_non_loopback_hosts_when_listening_locally() {
 
 /// Fetches `/view` with a plain HTTP/1.1 request.
 async fn reqwest_page(address: std::net::SocketAddr) -> String {
+    let response = get(address, "/view").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    response
+}
+
+/// A plain HTTP/1.1 GET; returns the whole response.
+async fn get(address: std::net::SocketAddr, path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(address)
         .await
         .expect("the viewer accepts connections");
-    let request = format!("GET /view HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(request.as_bytes())
         .await
@@ -126,6 +133,43 @@ async fn reqwest_page(address: std::net::SocketAddr) -> String {
         .read_to_string(&mut response)
         .await
         .expect("the response is UTF-8");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     response
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_boxes_are_read_from_a_streamed_frame() {
+    let compositor = support::compositor(320, 200);
+    let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
+    let address = serve_viewer(sink).await;
+    let handle = compositor.handle().clone();
+    tokio::task::spawn_blocking(move || {
+        support::launch(&handle, support::test_client_spec()).unwrap();
+    })
+    .await
+    .unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/view/ws"))
+        .await
+        .unwrap();
+    let seq = loop {
+        let message = socket.next().await.unwrap().unwrap();
+        if let Message::Binary(frame) = message {
+            break u64::from_be_bytes(frame[..8].try_into().unwrap());
+        }
+    };
+
+    let response = get(address, &format!("/view/text/{seq}")).await;
+    let gone = get(address, "/view/text/999999").await;
+
+    assert!(gone.starts_with("HTTP/1.1 404"), "{gone}");
+    if response.starts_with("HTTP/1.1 503") {
+        return; // No tesseract or English data on this machine.
+    }
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body: serde_json::Value =
+        serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        (body["seq"].as_u64(), &body["width"]),
+        (Some(seq), &serde_json::json!(320))
+    );
+    assert!(body["labels"].is_array(), "{body}");
 }

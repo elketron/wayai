@@ -1,7 +1,6 @@
 use wayai_core::{Command, CommandSink, request};
 use wayai_find::{Found, Source, a11y_tree, matching, ocr};
 
-use crate::image;
 use crate::lookup::{Lookup, SourceChoice};
 
 /// Finds UI elements by text: in the visible app's accessibility tree on wayai's private
@@ -50,8 +49,7 @@ impl TextFinder {
                 });
             }
         }
-        let png = image::encode_png(&screen).map_err(|err| err.to_string())?;
-        match ocr::read(&png, &self.ocr_lang).await {
+        match ocr::read_screenshot(&screen, &self.ocr_lang).await {
             Ok(runs) => {
                 let found = matching::in_ocr(query, &runs);
                 let source = (!found.is_empty()).then_some(Source::Ocr);

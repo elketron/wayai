@@ -30,7 +30,7 @@ async fn serve(sink: Arc<dyn CommandSink>, shutdown: &CancellationToken) -> std:
     let shared = support::shared(Arc::clone(&sink), Arc::clone(&store));
     let recorder = shared.recorder.clone();
     let app = wayai_mcp::router(shared, true, shutdown)
-        .merge(wayai_viewer::router(sink, store, recorder, true));
+        .merge(wayai_viewer::router(sink, store, recorder, "eng", true));
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         axum::serve(listener, app)

@@ -14,7 +14,7 @@ use crate::annotation_input::{self, BatchInput};
 use crate::annotation_status::{self, BatchStatusView};
 use crate::frame_feed::FrameFeed;
 use crate::viewer_state::ViewerState;
-use crate::{host_guard, page, recording_routes};
+use crate::{host_guard, page, recording_routes, text_routes};
 
 /// The viewer's routes. With `loopback_only`, requests must name a loopback host.
 /// Call from within a tokio runtime: it starts the frame capture task.
@@ -22,6 +22,7 @@ pub fn router(
     sink: Arc<dyn CommandSink>,
     store: Arc<AnnotationStore>,
     recorder: Recorder,
+    ocr_lang: &str,
     loopback_only: bool,
 ) -> Router {
     let state = ViewerState {
@@ -29,11 +30,14 @@ pub fn router(
         store,
         sink,
         recorder,
+        ocr_lang: ocr_lang.to_owned(),
+        text_boxes: Arc::default(),
     };
     let router = Router::new()
         .route("/view", get(Html(page::HTML)))
         .route("/view/ws", get(stream))
         .route("/view/annotations", post(annotate).get(statuses))
+        .route("/view/text/{seq}", get(text_routes::boxes))
         .route("/view/recordings", get(recording_routes::list))
         .route("/view/recordings/{name}", get(recording_routes::player))
         .route(

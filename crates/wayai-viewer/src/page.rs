@@ -52,6 +52,11 @@ pub const HTML: &str = r##"<!doctype html>
     box-shadow: 0 0 0 1px var(--line); }
   #overlay { position: absolute; inset: 0; width: 100%; height: 100%;
     touch-action: none; cursor: crosshair; }
+  #textboxes { position: absolute; inset: 0; pointer-events: none; }
+  #textboxes[hidden] { display: none; }
+  .tb { position: absolute; outline: 1px solid rgba(0, 200, 255, 0.85);
+    background: rgba(0, 200, 255, 0.07); border-radius: 1px; }
+  button.switch[aria-pressed="true"] { background: #183844; border-color: #2aa6c9; }
 </style>
 </head>
 <body>
@@ -70,9 +75,14 @@ pub const HTML: &str = r##"<!doctype html>
     <button id="clear" disabled>Clear</button>
     <button id="send" disabled>Send to agent</button>
   </div>
+  <div class="tools">
+    <button id="textToggle" class="switch" aria-pressed="true"
+      title="Outline the text OCR reads on screen (only in this page)">Text boxes</button>
+  </div>
 </header>
 <main><div id="stage">
   <img id="screen" alt="wayai screen">
+  <div id="textboxes" aria-hidden="true"></div>
   <canvas id="overlay"></canvas>
 </div>
 <aside id="notes" hidden aria-live="polite"><h2>Sent to the agent</h2><div id="batches"></div></aside>
@@ -104,7 +114,72 @@ function show(seq, blob) {
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = next;
   shownSeq = seq;
+  requestText(seq);
 }
+
+// --- text boxes (OCR of the shown frame; only in this page) ----------------
+const textLayer = document.getElementById("textboxes");
+const textToggle = document.getElementById("textToggle");
+/** Fewest milliseconds between OCR requests. */
+const TEXT_INTERVAL = 1000;
+let showText = true;
+try { showText = localStorage.getItem("wayai.textBoxes") !== "off"; } catch {}
+let textWanted = null, textBusy = false, textLast = 0, textTimer = null, textNote = null;
+
+function setTextToggle(on) {
+  showText = on;
+  textToggle.setAttribute("aria-pressed", String(on));
+  textLayer.hidden = !on;
+  try { localStorage.setItem("wayai.textBoxes", on ? "on" : "off"); } catch {}
+  if (on) requestText(frozenSeq ?? shownSeq); else textLayer.replaceChildren();
+}
+
+/** Asks for the text boxes of frame `seq`, at most once a second, one request at a time. */
+function requestText(seq) {
+  if (!showText || !seq) return;
+  textWanted = seq;
+  if (textBusy || textTimer) return;
+  const wait = textLast + TEXT_INTERVAL - performance.now();
+  if (wait > 0) {
+    textTimer = setTimeout(() => { textTimer = null; requestText(textWanted); }, wait);
+    return;
+  }
+  fetchText(seq);
+}
+
+async function fetchText(seq) {
+  textBusy = true;
+  textLast = performance.now();
+  try {
+    const response = await fetch(`/view/text/${seq}`);
+    if (response.ok) drawText(await response.json());
+    else if (response.status === 503 && !textNote) {
+      textNote = await response.text();
+      updateStatus(`text boxes: ${textNote}`);
+    }
+  } catch {
+    // Offline; the stream's reconnect logic reports that.
+  }
+  textBusy = false;
+  if (textWanted !== seq) requestText(textWanted);
+}
+
+/** Outlines each recognized label, if it belongs to the frame on screen. */
+function drawText(result) {
+  if (!showText || result.seq !== (frozenSeq ?? shownSeq)) return;
+  textLayer.replaceChildren(...result.labels.map((label) => {
+    const box = document.createElement("div");
+    box.className = "tb";
+    box.style.left = `${(label.x / result.width) * 100}%`;
+    box.style.top = `${(label.y / result.height) * 100}%`;
+    box.style.width = `${(label.width / result.width) * 100}%`;
+    box.style.height = `${(label.height / result.height) * 100}%`;
+    return box;
+  }));
+}
+
+textToggle.addEventListener("click", () => setTextToggle(!showText));
+setTextToggle(showText);
 
 async function onFrame(data) {
   const buffer = await data.arrayBuffer();

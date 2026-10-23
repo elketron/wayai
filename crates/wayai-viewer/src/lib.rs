@@ -14,6 +14,7 @@ mod page;
 mod recording_page;
 mod recording_routes;
 mod routes;
+mod text_routes;
 mod viewer_state;
 
 pub use routes::router;

@@ -51,7 +51,9 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   `annotations: false`. Comment text is data only; screenshots show a ring marker. The agent
   answers with `reply_annotation` (a message, `resolve`, or both; replying marks the batch
   read); the page polls `GET /view/annotations` and lists sent batches with their state and
-  the agent's replies.
+  the agent's replies. A "Text boxes" switch (on by default, remembered per browser) outlines
+  the labels OCR reads on the shown frame, via `GET /view/text/{seq}` (at most once a second,
+  last result cached for all viewers); like all viewer chrome it never reaches the agent.
 - **Frame telemetry:** every commit that attaches a buffer with damage is a frame of the
   app that owns the surface (by its Wayland socket; X11 windows by their window). Each app
   keeps recent frames (`FrameLog`: 30 s, 4096 at most) with damaged pixel counts.
