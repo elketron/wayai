@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep};
-use wayai_core::{Command, CommandSink, Region, Screenshot, request};
+use wayai_core::{Command, CommandSink, Region, Resolution, Screenshot, request};
 
 /// How often the screen is compared while waiting.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -12,6 +12,12 @@ pub enum WaitOutcome {
     Changed {
         after: Duration,
         pixels: usize,
+    },
+    /// The screen changed size, e.g. because another app with its own resolution came up.
+    Resized {
+        after: Duration,
+        from: Resolution,
+        to: Resolution,
     },
     /// Nothing changed enough; `most` is the largest difference seen.
     TimedOut {
@@ -33,7 +39,11 @@ pub async fn for_change(
     while started.elapsed() < timeout {
         sleep(POLL_INTERVAL).await;
         let current = capture(sink, region).await?;
-        let pixels = baseline.changed_pixels(&current).unwrap_or(usize::MAX);
+        let Some(pixels) = baseline.changed_pixels(&current) else {
+            let (from, to) = (baseline.resolution(), current.resolution());
+            let after = started.elapsed();
+            return Ok(WaitOutcome::Resized { after, from, to });
+        };
         if pixels >= threshold {
             let after = started.elapsed();
             return Ok(WaitOutcome::Changed { after, pixels });

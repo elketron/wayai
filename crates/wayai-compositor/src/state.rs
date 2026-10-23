@@ -82,6 +82,10 @@ pub struct State {
     pub resolution: Resolution,
     /// The session's resolution, for apps launched without one.
     pub default_resolution: Resolution,
+    /// The app launched last, until it shows a window or exits. The output already has its
+    /// resolution, because apps such as the Android emulator size themselves to the screen
+    /// at startup.
+    pub arriving: Option<AppId>,
     renderer: OutputRenderer,
     loop_signal: LoopSignal,
     started: Instant,
@@ -132,6 +136,7 @@ impl State {
             output,
             resolution,
             default_resolution: resolution,
+            arriving: None,
             renderer,
             loop_signal: wiring.signal,
             started: Instant::now(),
@@ -188,7 +193,10 @@ impl State {
         }
 
         let app = visible.as_ref().and_then(window_stack::app_of);
-        self.set_output_resolution(self.resolution_of(app));
+        if app.is_some() && app == self.arriving {
+            self.arriving = None;
+        }
+        self.sync_output_resolution();
 
         let focus = visible.as_ref().and_then(keyboard_focus);
         if let (Some(xwm), Some(x11)) = (
@@ -213,6 +221,14 @@ impl State {
     /// Where `app`'s managed windows go: the whole output at the app's resolution.
     pub fn output_rect(&self, app: Option<AppId>) -> Rectangle<i32, Logical> {
         Rectangle::from_size(geometry::logical_size(self.resolution_of(app)))
+    }
+
+    /// Gives the output the arriving app's resolution, or else the visible app's.
+    pub fn sync_output_resolution(&mut self) {
+        let app = self
+            .arriving
+            .or_else(|| self.windows.visible().and_then(window_stack::app_of));
+        self.set_output_resolution(self.resolution_of(app));
     }
 
     /// Resizes the output, and with it screenshots and the valid input area.

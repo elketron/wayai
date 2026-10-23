@@ -259,6 +259,10 @@ impl WayaiServer {
                 "Screen changed after {} ms ({pixels} pixels differ).",
                 after.as_millis()
             )),
+            Ok(WaitOutcome::Resized { after, from, to }) => text(format!(
+                "Screen changed size from {from} to {to} after {} ms.",
+                after.as_millis()
+            )),
             Ok(WaitOutcome::TimedOut { most }) => text(format!(
                 "No change within {timeout_ms} ms (at most {most} pixels differed; the \
                  threshold is {threshold})."

@@ -53,6 +53,8 @@ pub fn launch(state: &mut State, spec: LaunchSpec) -> Result<AppInfo, CommandErr
     let resolution = spec.resolution.unwrap_or(state.default_resolution);
     let app = App::started(id, spec, resolution, socket, token, pid);
     state.apps.insert(app);
+    state.arriving = Some(id);
+    state.sync_output_resolution();
     info(state, id)
 }
 
@@ -169,6 +171,8 @@ fn respawn(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
         })?;
     app.restarted(pid);
     state.apps.record_restart(id);
+    state.arriving = Some(id);
+    state.sync_output_resolution();
     tracing::info!(%id, pid, "restarted app");
     info(state, id)
 }
@@ -178,6 +182,10 @@ fn respawn(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
 fn forget_if_exited(state: &mut State, id: AppId) {
     if state.apps.get(id).is_none_or(App::is_running) {
         return;
+    }
+    if state.arriving == Some(id) {
+        state.arriving = None;
+        state.sync_output_resolution();
     }
     for old in state.apps.record_exit(id) {
         tracing::debug!(id = %old.id(), "forgetting exited app");

@@ -91,3 +91,20 @@ fn x11_apps_get_their_resolution_too() {
     });
     assert_eq!(shot.pixel(59, 119), Some(pattern::TOP_LEFT));
 }
+
+#[test]
+fn output_switches_at_launch_and_back_when_no_window_appears() {
+    // Apps such as the Android emulator size themselves to the screen at startup, so the
+    // screen must already have their resolution before their window exists.
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let spec = with_resolution(support::shell("sleep 0.3"), portrait());
+
+    let app = support::launch(handle, spec).unwrap();
+    let during = support::screenshot(handle).resolution();
+    support::wait_for_exit(handle, app.id);
+
+    assert_eq!(during, portrait());
+    let session = Resolution::new(320, 200).unwrap();
+    support::wait_for_screenshot(handle, |shot| shot.resolution() == session);
+}

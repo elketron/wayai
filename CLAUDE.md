@@ -38,7 +38,9 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   the compositor's own framebuffer. GPU/GLES is v2.
 - **Output:** one virtual output, default 1280x800 (`--resolution`). `launch` can give an app
   its own resolution; the output switches to the visible app's resolution, so screenshots
-  and input always map 1:1 to that app (a portrait phone app gets a portrait screen).
+  and input always map 1:1 to that app (a portrait phone app gets a portrait screen). The
+  switch happens at launch, before the app's window exists, because apps like the Android
+  emulator size themselves to the screen at startup; it reverts if no window appears.
 - **Input:** injected directly into a smithay `Seat` owned by the agent, not through the
   virtual-keyboard/pointer protocols. The agent cursor is a render element drawn into the
   framebuffer. The keyboard uses a fixed US layout; text outside it is typed on generated

@@ -18,14 +18,15 @@ use super::app::App;
 use super::process_event::{ProcessEvent, ProcessEventKind};
 use super::reporter::Reporter;
 
-/// Set for every app so toolkits pick Wayland. The host's `DISPLAY` is always replaced, by
-/// Xwayland's or by nothing, so no app can reach the host's X server. The app's own `env`
-/// is applied after these and wins.
+/// Set for every app so toolkits prefer Wayland, falling back to X11 (through Xwayland)
+/// when an app lacks Wayland support, like the Android emulator's bundled Qt. The host's
+/// `DISPLAY` is always replaced, by Xwayland's or by nothing, so no app can reach the host's
+/// X server. The app's own `env` is applied after these and wins.
 const WAYLAND_DEFAULTS: [(&str, &str); 6] = [
     ("XDG_SESSION_TYPE", "wayland"),
-    ("GDK_BACKEND", "wayland"),
-    ("QT_QPA_PLATFORM", "wayland"),
-    ("SDL_VIDEODRIVER", "wayland"),
+    ("GDK_BACKEND", "wayland,x11"),
+    ("QT_QPA_PLATFORM", "wayland;xcb"),
+    ("SDL_VIDEODRIVER", "wayland,x11"),
     ("MOZ_ENABLE_WAYLAND", "1"),
     ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
 ];
