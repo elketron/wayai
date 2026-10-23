@@ -1,0 +1,91 @@
+# wayai
+
+A Wayland compositor built to be operated by an LLM. The agent drives ordinary apps through
+screenshots and input actions exposed over MCP, and the compositor guarantees a simple,
+deterministic screen. Full spec: `docs/wayai spec.pdf`.
+
+## Core invariants
+
+These hold in every mode. Any change that breaks one of them is wrong.
+
+1. **One visible window at a time.** The agent never reasons about overlap, z-order or focus.
+2. **No input stealing.** The agent's pointer and keyboard exist only inside the compositor.
+   They never move a real cursor or type into the host.
+3. **Human input never reaches apps.** (v2) The person's input goes only to the overlay.
+4. **Screenshot coordinates map 1:1 to input coordinates.** The visible app fills the output.
+5. **Agent screenshots never contain viewer chrome.** Annotations only when requested (v2).
+
+## Architecture
+
+One process owns the screen, all input and the MCP server.
+
+```
+crates/
+  wayai-core/        Command/Response types, AppId, geometry, errors. No smithay, no tokio.
+  wayai-compositor/  smithay: state, xdg-shell, renderer, input injection, app stack, processes
+  wayai-mcp/         rmcp server, tool schemas, tool <-> Command translation
+  wayai/             binary: CLI args, wires event loop + runtime + channel together
+test-client/         small SCTK Wayland client that draws known patterns and logs received input
+```
+
+- **Threading:** the compositor runs single-threaded on smithay's `calloop` loop and owns all
+  state (no `Arc<Mutex>` in compositor state). The MCP server runs on tokio. They talk only
+  through one typed channel: MCP sends a `Command` with a `oneshot` reply sender.
+- **Crate boundaries:** `wayai-mcp` never sees smithay types; `wayai-compositor` never sees MCP
+  types. `wayai-core` is the contract between them.
+- **MCP transport:** streamable HTTP, bound to localhost by default.
+- **Renderer (v1):** smithay's Pixman software renderer, headless. Screenshots are read from
+  the compositor's own framebuffer. GPU/GLES is v2.
+- **Output:** virtual output, default 1280x800, configurable per session via CLI flag.
+- **Input:** injected directly into a smithay `Seat` owned by the agent, not through the
+  virtual-keyboard/pointer protocols. The agent cursor is a render element drawn into the
+  framebuffer.
+- **Windows:** xdg-shell only (no XWayland in v1). Every toplevel is configured fullscreen at
+  the output size. Popups render as part of their parent's surface tree. Secondary toplevels
+  of an app are stacked; the topmost is shown. A client that ignores its configured size is
+  drawn at (0,0) on black.
+- **App stack:** `launch` stacks the new app on top and makes it visible; it never kills a
+  running app. Children get `WAYLAND_DISPLAY` for our socket; stdout and stderr go into ring
+  buffers. Exited apps keep their entry (logs + exit code). `restart` keeps the same `AppId`.
+
+### v1 MCP tools
+
+`screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
+`type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`.
+
+v1 is done when an agent can launch a native Wayland app, see it, change something in it
+through clicks and keystrokes, and read the output of a crash.
+
+## Code rules
+
+### Structure
+
+1. **A type with an `impl` block lives in its own file.** Any `impl` counts, inherent or trait
+   (`impl Display for AppId` counts). The type's trait impls live in that same file. Types
+   without any `impl` block (derives don't count) may share a file.
+2. **Keep functions flat: at most 3 levels of nesting.** The function body is level 0. Every
+   block adds a level, including closure bodies and match arms. Example:
+   `for` (1) → `if` (2) → `match` arms (3) is the limit; a block-bodied arm with statements
+   inside it is too deep. Rustfmt's continuation lines (a wrapped call or method chain) are
+   not nesting. Use guard clauses, `let ... else`, `?`, early `continue`, iterator chains, and
+   extracting helper functions to stay within the limit.
+3. **Value objects for primitives with logic.** When a primitive carries validation,
+   parsing, formatting, arithmetic or meaning beyond its raw value, wrap it in a newtype
+   (`AppId`, `Resolution`, `Scale`, ...). Constructors validate (`new -> Result` or
+   `TryFrom`), so an invalid value cannot exist. Use smithay's `Point<_, Logical>` /
+   `Physical` for coordinates inside the compositor; don't pass raw tuples.
+
+### General
+
+- Stable toolchain pinned in `rust-toolchain.toml`, edition 2024.
+- `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass.
+- No `unwrap()` / `expect()` outside tests, except for a real invariant violation; the
+  `expect` message then states why it cannot happen.
+- Errors: `thiserror` in library crates, `anyhow` only in the `wayai` binary.
+- Logging: `tracing` only, to stderr or a file. Never `println!`.
+- No `unsafe` except in isolated modules; every block gets a `// SAFETY:` comment.
+- MCP tool errors are written for an LLM reader: what went wrong and what to do next
+  (e.g. "app 3 exited with code 101; call `logs` with id 3").
+- New behavior gets a test. End-to-end tests run the real compositor headless with
+  `test-client` and assert on screenshot pixels and the input events the client logged.
+  Don't mock smithay.
