@@ -20,9 +20,35 @@ pub enum ScreenshotError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum KeyComboError {
+    #[error("key combo is empty; expected something like \"ctrl+s\" or \"Return\"")]
+    Empty,
+    #[error("key combo {0:?} has an empty part; separate keys with a single '+'")]
+    EmptyPart(String),
+    #[error("unknown modifier {0:?}; use ctrl, shift, alt or super")]
+    UnknownModifier(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
     #[error("the compositor has stopped; restart wayai")]
     CompositorStopped,
     #[error("rendering failed: {0}")]
     Render(String),
+    #[error(
+        "point ({x}, {y}) is outside the {width}x{height} output; \
+         use coordinates from 0 to {max_x}, 0 to {max_y}",
+        max_x = width.saturating_sub(1),
+        max_y = height.saturating_sub(1)
+    )]
+    PointOutsideOutput {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    #[error("unknown key {0:?}; use an xkb key name such as Return, Escape, Tab, F5, Left or a")]
+    UnknownKey(String),
+    #[error("cannot type {0:?}: not on the keyboard layout; nothing was typed")]
+    UntypableText(String),
 }

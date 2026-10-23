@@ -1,31 +1,33 @@
-//! Helpers for end-to-end tests: a real compositor plus real Wayland clients.
+//! Helpers for end-to-end tests: a real compositor plus the real `test-client`.
 
-mod child_guard;
+#![allow(dead_code, reason = "each test binary uses a different subset")]
 
-use std::ffi::OsStr;
-use std::process::{Command, Stdio};
+mod client_process;
+
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use child_guard::ChildGuard;
-use wayai_compositor::CompositorHandle;
-use wayai_core::{Command as CompositorCommand, Screenshot, request_blocking};
+pub use client_process::ClientProcess;
+use wayai_compositor::{CompositorConfig, CompositorHandle, RunningCompositor};
+use wayai_core::{Command, CommandError, InputAction, Resolution, Screenshot, request_blocking};
 
+pub const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Starts the `test-client` binary connected to the compositor at `socket_name`.
-pub fn launch_test_client(socket_name: &OsStr) -> ChildGuard {
-    let child = Command::new(env!("CARGO_BIN_EXE_test-client"))
-        .env("WAYLAND_DISPLAY", socket_name)
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("test-client binary is built by cargo for this test");
-    ChildGuard::new(child)
+pub fn compositor(width: u32, height: u32) -> RunningCompositor {
+    wayai_compositor::spawn(CompositorConfig {
+        resolution: Resolution::new(width, height).expect("test resolutions are in range"),
+        socket_name: None,
+    })
+    .expect("compositor starts")
 }
 
 pub fn screenshot(handle: &CompositorHandle) -> Screenshot {
-    request_blocking(handle, CompositorCommand::Screenshot).expect("screenshot succeeds")
+    request_blocking(handle, Command::Screenshot).expect("screenshot succeeds")
+}
+
+pub fn input(handle: &CompositorHandle, action: InputAction) -> Result<(), CommandError> {
+    request_blocking(handle, |reply| Command::Input(action, reply))
 }
 
 /// Takes screenshots until `ready` accepts one, or panics after a timeout.

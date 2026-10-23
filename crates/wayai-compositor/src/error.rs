@@ -11,6 +11,8 @@ pub enum CompositorError {
     Display(String),
     #[error("event loop failed: {0}")]
     EventLoop(String),
+    #[error("could not set up the agent keyboard: {0}")]
+    Keyboard(String),
     #[error("could not create the renderer: {0}")]
     Renderer(String),
     #[error("could not start the compositor thread: {0}")]
@@ -30,4 +32,10 @@ pub enum RenderError {
     Compose(String),
     #[error(transparent)]
     Screenshot(#[from] ScreenshotError),
+}
+
+#[derive(Debug, Error)]
+#[error("could not compile the {layout:?} keymap")]
+pub struct KeymapError {
+    pub layout: String,
 }

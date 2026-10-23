@@ -2,20 +2,13 @@
 
 mod support;
 
+use support::ClientProcess;
 use test_client::pattern;
-use wayai_compositor::CompositorConfig;
-use wayai_core::Resolution;
-
-fn config(width: u32, height: u32) -> CompositorConfig {
-    CompositorConfig {
-        resolution: Resolution::new(width, height).expect("test resolutions are in range"),
-        socket_name: None,
-    }
-}
+use wayai_core::{InputAction, Resolution, ScreenPoint};
 
 #[test]
 fn empty_output_is_black_at_configured_size() {
-    let compositor = wayai_compositor::spawn(config(64, 48)).unwrap();
+    let compositor = support::compositor(64, 48);
 
     let shot = support::screenshot(compositor.handle());
 
@@ -26,8 +19,8 @@ fn empty_output_is_black_at_configured_size() {
 
 #[test]
 fn window_fills_output_pixel_for_pixel() {
-    let compositor = wayai_compositor::spawn(config(320, 200)).unwrap();
-    let client = support::launch_test_client(compositor.socket_name());
+    let compositor = support::compositor(320, 200);
+    let client = ClientProcess::launch(compositor.socket_name());
 
     let shot = support::wait_for_screenshot(compositor.handle(), |shot| {
         shot.pixel(0, 0) == Some(pattern::TOP_LEFT)
@@ -39,6 +32,25 @@ fn window_fills_output_pixel_for_pixel() {
     assert_eq!(shot.pixel(159, 100), Some(pattern::BOTTOM_LEFT));
     assert_eq!(shot.pixel(160, 100), Some(pattern::BOTTOM_RIGHT));
     assert_eq!(shot.pixel(319, 199), Some(pattern::BOTTOM_RIGHT));
+    drop(client);
+    compositor.join().unwrap();
+}
+
+#[test]
+fn agent_cursor_appears_where_the_pointer_is() {
+    let compositor = support::compositor(320, 200);
+    let client = ClientProcess::launch(compositor.socket_name());
+    client.wait_until_ready();
+
+    let to = ScreenPoint::new(40, 40);
+    support::input(compositor.handle(), InputAction::Move { to }).unwrap();
+    let shot = support::screenshot(compositor.handle());
+
+    // Tip outline at the pointer, white fill just below and right of it.
+    assert_eq!(shot.pixel(40, 40), Some([0, 0, 0, 255]));
+    assert_eq!(shot.pixel(43, 50), Some([255, 255, 255, 255]));
+    // Away from the cursor the app is untouched.
+    assert_eq!(shot.pixel(100, 40), Some(pattern::TOP_LEFT));
     drop(client);
     compositor.join().unwrap();
 }

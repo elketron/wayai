@@ -6,11 +6,13 @@
 
 mod client_state;
 mod config;
+mod cursor;
 mod error;
 mod event_loop;
 mod geometry;
 mod handle;
 mod handlers;
+mod input;
 mod loop_data;
 mod output_renderer;
 mod running;

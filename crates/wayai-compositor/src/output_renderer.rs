@@ -1,17 +1,20 @@
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+use smithay::backend::renderer::element::Kind;
+use smithay::backend::renderer::element::memory::{
+    MemoryRenderBuffer, MemoryRenderBufferRenderElement,
+};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
 use smithay::desktop::space::render_output;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
 use smithay::reexports::pixman::Image;
-use smithay::utils::Rectangle;
+use smithay::utils::{Logical, Point, Rectangle, Transform};
 use wayai_core::{Resolution, Screenshot};
 
 use crate::error::RenderError;
-use crate::{CompositorError, geometry};
+use crate::{CompositorError, cursor, geometry};
 
 /// Shown where no app covers the output.
 const CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -24,6 +27,7 @@ pub struct OutputRenderer {
     buffer: Image<'static, 'static>,
     damage: OutputDamageTracker,
     resolution: Resolution,
+    cursor: MemoryRenderBuffer,
 }
 
 impl OutputRenderer {
@@ -38,25 +42,48 @@ impl OutputRenderer {
             buffer,
             damage: OutputDamageTracker::from_output(output),
             resolution,
+            cursor: MemoryRenderBuffer::from_slice(
+                &cursor::arrow_argb8888(),
+                Fourcc::Argb8888,
+                cursor::SIZE,
+                1,
+                Transform::Normal,
+                None,
+            ),
         })
     }
 
-    /// Redraws the whole output and returns its pixels.
+    /// Redraws the whole output and returns its pixels. The agent cursor is drawn with its
+    /// tip at `cursor`, if given.
     pub fn screenshot(
         &mut self,
         space: &Space<Window>,
         output: &Output,
+        cursor: Option<Point<f64, Logical>>,
     ) -> Result<Screenshot, RenderError> {
+        let cursor_elements = match cursor {
+            Some(location) => vec![MemoryRenderBufferRenderElement::from_buffer(
+                &mut self.renderer,
+                location.to_physical(1.0),
+                &self.cursor,
+                None,
+                None,
+                None,
+                Kind::Cursor,
+            )?],
+            None => Vec::new(),
+        };
+
         let mut target = self.renderer.bind(&mut self.buffer)?;
         // Age 0 forces a full redraw, so the result never depends on earlier frames.
-        render_output::<_, SolidColorRenderElement, _, _>(
+        render_output(
             output,
             &mut self.renderer,
             &mut target,
             1.0,
             0,
             [space],
-            &[],
+            &cursor_elements,
             &mut self.damage,
             CLEAR_COLOR,
         )

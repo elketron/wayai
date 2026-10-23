@@ -1,0 +1,178 @@
+//! End-to-end: agent input injected by the compositor, as seen by the real `test-client`.
+
+mod support;
+
+use support::ClientProcess;
+use test_client::event::ClientEvent;
+use wayai_compositor::RunningCompositor;
+use wayai_core::{CommandError, InputAction, MouseButton, ScreenPoint};
+
+const BTN_LEFT: u32 = 0x110;
+
+fn ready_client() -> (RunningCompositor, ClientProcess) {
+    let compositor = support::compositor(320, 200);
+    let client = ClientProcess::launch(compositor.socket_name());
+    client.wait_until_ready();
+    (compositor, client)
+}
+
+fn is_button(event: &ClientEvent, pressed: bool) -> bool {
+    matches!(event, ClientEvent::Button { pressed: p, .. } if *p == pressed)
+}
+
+#[test]
+fn click_lands_on_the_exact_pixel() {
+    let (compositor, client) = ready_client();
+
+    let at = ScreenPoint::new(100, 50);
+    let button = MouseButton::Left;
+    support::input(compositor.handle(), InputAction::Click { at, button }).unwrap();
+
+    let press = client.wait_for(|e| is_button(e, true));
+    let expected = ClientEvent::Button {
+        code: BTN_LEFT,
+        pressed: true,
+        x: 100.0,
+        y: 50.0,
+    };
+    assert_eq!(press, expected);
+    client.wait_for(|e| is_button(e, false));
+}
+
+#[test]
+fn drag_presses_moves_and_releases() {
+    let (compositor, client) = ready_client();
+
+    let action = InputAction::Drag {
+        from: ScreenPoint::new(10, 10),
+        to: ScreenPoint::new(200, 150),
+        button: MouseButton::Left,
+    };
+    support::input(compositor.handle(), action).unwrap();
+
+    let events = client.events_until(|e| is_button(e, false));
+    let press = events.iter().position(|e| is_button(e, true)).unwrap();
+    let moves = events[press..]
+        .iter()
+        .filter(|e| matches!(e, ClientEvent::PointerMotion { .. }))
+        .count();
+    assert!(matches!(
+        events[press],
+        ClientEvent::Button {
+            x: 10.0,
+            y: 10.0,
+            ..
+        }
+    ));
+    assert!(
+        moves > 1,
+        "a drag should move in steps, saw {moves} motions"
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ClientEvent::Button {
+            x: 200.0,
+            y: 150.0,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn scroll_sends_wheel_steps() {
+    let (compositor, client) = ready_client();
+
+    let at = ScreenPoint::new(10, 10);
+    support::input(
+        compositor.handle(),
+        InputAction::Scroll { at, dx: 0, dy: 2 },
+    )
+    .unwrap();
+
+    let axis = client.wait_for(|e| matches!(e, ClientEvent::Axis { .. }));
+    assert!(matches!(
+        axis,
+        ClientEvent::Axis {
+            dy_v120: 240,
+            dx_v120: 0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn typed_text_arrives_as_key_presses() {
+    let (compositor, client) = ready_client();
+
+    let text = "Hi! 2".to_owned();
+    support::input(compositor.handle(), InputAction::TypeText { text }).unwrap();
+
+    let events = client.events_until(
+        |e| matches!(e, ClientEvent::Key { utf8: Some(t), pressed: true, .. } if t == "2"),
+    );
+    let typed: String = events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::Key {
+                utf8: Some(text),
+                pressed: true,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, "Hi! 2");
+}
+
+#[test]
+fn key_combo_holds_its_modifiers() {
+    let (compositor, client) = ready_client();
+
+    let combo = "ctrl+s".parse().unwrap();
+    support::input(compositor.handle(), InputAction::Key { combo }).unwrap();
+
+    let events = client.events_until(|e| {
+        matches!(
+            e,
+            ClientEvent::Key {
+                keysym: 0x73,
+                pressed: true,
+                ..
+            }
+        )
+    });
+    let ctrl_held = events
+        .iter()
+        .any(|e| matches!(e, ClientEvent::Modifiers { ctrl: true, .. }));
+    assert!(
+        ctrl_held,
+        "ctrl was not held when s was pressed: {events:#?}"
+    );
+}
+
+#[test]
+fn rejects_points_outside_the_output() {
+    let (compositor, _client) = ready_client();
+
+    let at = ScreenPoint::new(320, 0);
+    let button = MouseButton::Left;
+    let result = support::input(compositor.handle(), InputAction::Click { at, button });
+
+    assert!(matches!(
+        result,
+        Err(CommandError::PointOutsideOutput { x: 320, .. })
+    ));
+}
+
+#[test]
+fn rejects_unknown_keys_and_untypable_text() {
+    let (compositor, _client) = ready_client();
+
+    let combo = "ctrl+notakey".parse().unwrap();
+    let unknown = support::input(compositor.handle(), InputAction::Key { combo });
+    let text = "café".to_owned();
+    let untypable = support::input(compositor.handle(), InputAction::TypeText { text });
+
+    assert_eq!(unknown, Err(CommandError::UnknownKey("notakey".to_owned())));
+    assert_eq!(untypable, Err(CommandError::UntypableText("é".to_owned())));
+}

@@ -1,0 +1,47 @@
+//! What `test-client` reports on stdout: one JSON-encoded [`ClientEvent`] per line.
+//! Positions are surface-local, which equals output pixels while the window fills the output.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ClientEvent {
+    /// The test pattern was drawn at this size.
+    Drew {
+        width: u32,
+        height: u32,
+    },
+    PointerEnter {
+        x: f64,
+        y: f64,
+    },
+    PointerMotion {
+        x: f64,
+        y: f64,
+    },
+    /// `code` is a Linux `BTN_*` code.
+    Button {
+        code: u32,
+        pressed: bool,
+        x: f64,
+        y: f64,
+    },
+    Axis {
+        dx: f64,
+        dy: f64,
+        dx_v120: i32,
+        dy_v120: i32,
+    },
+    KeyboardEnter,
+    Key {
+        keysym: u32,
+        utf8: Option<String>,
+        pressed: bool,
+    },
+    Modifiers {
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        logo: bool,
+    },
+}

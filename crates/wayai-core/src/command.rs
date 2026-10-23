@@ -1,4 +1,4 @@
-use crate::{CommandError, Screenshot};
+use crate::{CommandError, InputAction, Screenshot};
 
 /// Where the compositor sends the result of a [`Command`].
 pub type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
@@ -8,4 +8,6 @@ pub type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
 pub enum Command {
     /// Render the visible app and return the output's pixels.
     Screenshot(Reply<Screenshot>),
+    /// Inject pointer or keyboard input as the agent. Never touches the host's real devices.
+    Input(InputAction, Reply<()>),
 }
