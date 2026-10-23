@@ -84,7 +84,9 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   the visible app's tree (apps matched by process group), and use window coordinates, which
   are screen pixels because every window fills the output from (0, 0). Without a match
   (Chromium, Java without the ATK bridge, the emulator) they fall back to OCR with
-  `tesseract` (`--ocr-lang`, default `eng`). Exact matches beat partial ones and an open
+  `tesseract` (`--ocr-lang`, default `eng`); OCR words are grouped into runs (one line,
+  no wide gap), and only a whole run spelling the query is exact, so "Save" beats "Save As".
+  Exact matches beat partial ones and an open
   popup's items beat the rest; remaining ties are listed for `index`/`role`. `click_text`
   is replayed by text, so replays survive layout changes.
 - **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are

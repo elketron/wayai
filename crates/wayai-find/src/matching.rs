@@ -46,23 +46,30 @@ pub fn in_elements(query: &str, elements: &[Element]) -> Vec<Found> {
     found
 }
 
-/// Spans of recognized words matching `query`, best first. Within a run, consecutive words
-/// that spell the query exactly match; otherwise a run containing it matches partially.
+/// Spans of recognized words matching `query`, best first. A run of words (one label, as
+/// far as OCR can tell) that spells the query is an exact match; consecutive words spelling
+/// it inside a longer run are a partial match with their own box; a run merely containing
+/// the query (inside a word) is a partial match of the whole run.
 #[must_use]
 pub fn in_ocr(query: &str, runs: &[Vec<Word>]) -> Vec<Found> {
     let query = normalize(query);
     let span = query.split(' ').count();
     let mut found = Vec::new();
     for run in runs {
-        let exact: Vec<Found> = (0..run.len())
+        let spans: Vec<Found> = (0..run.len())
             .filter_map(|start| {
                 let words = run.get(start..start + span)?;
                 let text = joined(words);
-                (normalize(&text) == query).then(|| ocr_found(text, words, MatchKind::Exact))
+                let kind = if words.len() == run.len() {
+                    MatchKind::Exact
+                } else {
+                    MatchKind::Partial
+                };
+                (normalize(&text) == query).then(|| ocr_found(text, words, kind))
             })
             .collect();
-        if !exact.is_empty() {
-            found.extend(exact);
+        if !spans.is_empty() {
+            found.extend(spans);
             continue;
         }
         let text = joined(run);
@@ -180,12 +187,33 @@ mod tests {
 
     #[test]
     fn ocr_spans_spell_multi_word_queries() {
-        let runs = [vec![word("Open", 10), word("File", 44), word("now", 78)]];
+        let runs = [vec![word("Open", 10), word("File", 44)]];
 
         let found = in_ocr("open file", &runs);
 
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, MatchKind::Exact);
         assert_eq!(found[0].element.region, region(10, 10, 64, 12));
+    }
+
+    #[test]
+    fn a_whole_label_beats_the_same_words_in_a_longer_one() {
+        let runs = [
+            vec![word("Save", 10), word("As", 44)],
+            vec![word("Save", 200)],
+        ];
+
+        let found = in_ocr("save", &runs);
+
+        let kinds: Vec<(MatchKind, u32)> = found
+            .iter()
+            .map(|f| (f.kind, f.element.region.origin().x()))
+            .collect();
+        assert_eq!(kinds, [(MatchKind::Exact, 200), (MatchKind::Partial, 10)]);
+        assert_eq!(
+            found[1].element.region,
+            region(10, 10, 30, 12),
+            "just the matching word"
+        );
     }
 }
