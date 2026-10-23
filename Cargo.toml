@@ -12,6 +12,7 @@ license = "Apache-2.0"
 wayai-core = { path = "crates/wayai-core" }
 wayai-compositor = { path = "crates/wayai-compositor" }
 wayai-mcp = { path = "crates/wayai-mcp" }
+wayai-record = { path = "crates/wayai-record" }
 wayai-viewer = { path = "crates/wayai-viewer" }
 
 anyhow = "1.0.104"

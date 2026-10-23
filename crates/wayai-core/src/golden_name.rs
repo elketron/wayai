@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::GoldenNameError;
+use crate::{NameError, file_name};
 
 /// The name of a golden screenshot. Letters, digits, `-`, `_` and `.`, at most 64
 /// characters, not starting with `.`: safe to use as a file name.
@@ -9,22 +9,11 @@ use crate::GoldenNameError;
 pub struct GoldenName(String);
 
 impl GoldenName {
-    pub const MAX_LEN: usize = 64;
-
     /// # Errors
-    /// Returns [`GoldenNameError`] for an empty or too long name, a leading `.`, or other
+    /// Returns [`NameError`] for an empty or too long name, a leading `.`, or other
     /// characters.
-    pub fn new(name: &str) -> Result<Self, GoldenNameError> {
-        if name.is_empty() || name.len() > Self::MAX_LEN {
-            return Err(GoldenNameError::Length(name.to_owned()));
-        }
-        if name.starts_with('.') {
-            return Err(GoldenNameError::LeadingDot(name.to_owned()));
-        }
-        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-        if !name.chars().all(allowed) {
-            return Err(GoldenNameError::Characters(name.to_owned()));
-        }
+    pub fn new(name: &str) -> Result<Self, NameError> {
+        file_name::check("golden", name)?;
         Ok(Self(name.to_owned()))
     }
 
@@ -35,7 +24,7 @@ impl GoldenName {
 }
 
 impl FromStr for GoldenName {
-    type Err = GoldenNameError;
+    type Err = NameError;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::new(name)

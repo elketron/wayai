@@ -9,6 +9,7 @@ mod golden_error;
 mod golden_store;
 mod image;
 mod params;
+mod replay;
 mod serve;
 mod server;
 mod shared;

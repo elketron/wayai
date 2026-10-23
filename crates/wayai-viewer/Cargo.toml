@@ -8,9 +8,9 @@ license.workspace = true
 
 [dependencies]
 wayai-core.workspace = true
+wayai-record.workspace = true
 axum.workspace = true
 futures-util.workspace = true
-jpeg-encoder.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

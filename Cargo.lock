@@ -1978,6 +1978,7 @@ dependencies = [
  "wayai-compositor",
  "wayai-core",
  "wayai-mcp",
+ "wayai-record",
  "wayai-viewer",
  "x11rb",
 ]
@@ -2392,6 +2393,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "clap",
  "tokio",
  "tokio-util",
@@ -2400,6 +2402,7 @@ dependencies = [
  "wayai-compositor",
  "wayai-core",
  "wayai-mcp",
+ "wayai-record",
  "wayai-viewer",
 ]
 
@@ -2440,6 +2443,21 @@ dependencies = [
  "tokio-util",
  "tracing",
  "wayai-core",
+ "wayai-record",
+]
+
+[[package]]
+name = "wayai-record"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wayai-core",
 ]
 
 [[package]]
@@ -2448,12 +2466,12 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
- "jpeg-encoder",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "wayai-core",
+ "wayai-record",
 ]
 
 [[package]]

@@ -34,16 +34,16 @@ pub enum ScreenshotError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum GoldenNameError {
+pub enum NameError {
     #[error(
-        "golden name {0:?} must be 1 to {max} characters",
-        max = crate::GoldenName::MAX_LEN
+        "{kind} name {name:?} must be 1 to {max} characters",
+        max = crate::file_name::MAX_LEN
     )]
-    Length(String),
-    #[error("golden name {0:?} must not start with '.'")]
-    LeadingDot(String),
-    #[error("golden name {0:?} may only use letters, digits, '-', '_' and '.'")]
-    Characters(String),
+    Length { kind: &'static str, name: String },
+    #[error("{kind} name {name:?} must not start with '.'")]
+    LeadingDot { kind: &'static str, name: String },
+    #[error("{kind} name {name:?} may only use letters, digits, '-', '_' and '.'")]
+    Characters { kind: &'static str, name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Error)]

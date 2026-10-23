@@ -1,16 +1,22 @@
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use clap::{Parser, ValueEnum};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use wayai_compositor::{CompositorConfig, RendererChoice};
+use wayai_core::RecordingName;
 use wayai_core::{AnnotationStore, CommandSink, Resolution};
-use wayai_mcp::{GoldenStore, Shared};
+use wayai_mcp::{GoldenStore, Shared, WayaiServer};
+use wayai_record::Recorder;
 
 /// A Wayland compositor operated by an LLM over MCP.
 #[derive(Debug, Parser)]
@@ -42,6 +48,20 @@ struct Args {
     /// in the XDG data directory, usually ~/.local/share.
     #[arg(long)]
     goldens: Option<PathBuf>,
+
+    /// Where session recordings are kept. Defaults to wayai/recordings in the XDG data
+    /// directory. Watch them at /view/recordings.
+    #[arg(long)]
+    recordings: Option<PathBuf>,
+
+    /// Record the session from the start under this name.
+    #[arg(long, conflicts_with = "replay")]
+    record: Option<String>,
+
+    /// Replay this recording in a fresh session as a regression test, print the report and
+    /// exit: status 0 if every check passed, 1 if not. Serves no MCP or viewer.
+    #[arg(long)]
+    replay: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -55,7 +75,7 @@ enum RendererArg {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -65,10 +85,30 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
     let renderer = renderer_choice(args.renderer, args.render_node.clone())?;
-    let goldens = GoldenStore::new(match args.goldens {
-        Some(dir) => dir,
-        None => default_goldens_dir()?,
-    });
+    let goldens = GoldenStore::new(
+        args.goldens
+            .clone()
+            .map_or_else(|| data_dir("goldens"), Ok)?,
+    );
+    let recorder = Recorder::new(
+        args.recordings
+            .clone()
+            .map_or_else(|| data_dir("recordings"), Ok)?,
+    );
+    if let Some(name) = &args.replay {
+        return replay(&args, renderer, goldens, recorder, name).await;
+    }
+    run(args, renderer, goldens, recorder).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The normal mode: the compositor plus MCP and the viewer, until a signal.
+async fn run(
+    args: Args,
+    renderer: RendererChoice,
+    goldens: GoldenStore,
+    recorder: Recorder,
+) -> Result<()> {
     let listener = TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("could not listen on {}", args.listen))?;
@@ -87,7 +127,12 @@ async fn main() -> Result<()> {
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
     let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
-    let served = serve(sink, goldens, listener, shutdown).await;
+    if let Some(name) = &args.record {
+        let name = RecordingName::new(name)?;
+        let dir = recorder.start(name, Arc::clone(&sink), args.resolution, Vec::new())?;
+        tracing::info!(dir = %dir.display(), "recording");
+    }
+    let served = serve(sink, goldens, recorder, listener, shutdown).await;
 
     tracing::info!("shutting down");
     tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
@@ -109,6 +154,7 @@ fn renderer_choice(renderer: RendererArg, node: Option<PathBuf>) -> Result<Rende
 async fn serve(
     sink: Arc<dyn CommandSink>,
     goldens: GoldenStore,
+    recorder: Recorder,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -123,10 +169,12 @@ async fn serve(
         sink: Arc::clone(&sink),
         annotations: Arc::clone(&annotations),
         goldens: Arc::new(goldens),
+        recorder: recorder.clone(),
     };
     let app = wayai_mcp::router(shared, loopback_only, &shutdown).merge(wayai_viewer::router(
         sink,
         annotations,
+        recorder.clone(),
         loopback_only,
     ));
     tracing::info!(
@@ -137,17 +185,68 @@ async fn serve(
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown.cancelled_owned())
         .await?;
+    if recorder.active().is_some() {
+        recorder.stop()?;
+    }
     Ok(())
 }
 
-/// `$XDG_DATA_HOME/wayai/goldens`, or `~/.local/share/wayai/goldens`.
-fn default_goldens_dir() -> Result<PathBuf> {
+/// `--replay`: replays a recording in a fresh compositor at its screen size and reports on
+/// stdout. A failure's difference image is saved next to the recording.
+async fn replay(
+    args: &Args,
+    renderer: RendererChoice,
+    goldens: GoldenStore,
+    recorder: Recorder,
+    name: &str,
+) -> Result<ExitCode> {
+    let name = RecordingName::new(name)?;
+    let timeline = wayai_record::load(recorder.root(), &name)?;
+    let resolution: Resolution = timeline.meta.screen.parse()?;
+    let compositor = wayai_compositor::spawn(CompositorConfig {
+        resolution,
+        socket_name: None,
+        xwayland: !args.no_xwayland,
+        renderer,
+    })?;
+    let failure_image = recorder
+        .root()
+        .join(name.as_str())
+        .join("replay-failure.png");
+    let server = WayaiServer::new(Shared {
+        sink: Arc::new(compositor.handle().clone()),
+        annotations: Arc::new(AnnotationStore::default()),
+        goldens: Arc::new(goldens),
+        recorder,
+    });
+    let result = server.run_replay(name.as_str()).await;
+    drop(server);
+    tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
+    let result = result.map_err(|err| anyhow::anyhow!("replay failed: {}", err.message))?;
+    let mut stdout = std::io::stdout().lock();
+    for text in result.content.iter().filter_map(|block| block.as_text()) {
+        writeln!(stdout, "{}", text.text)?;
+    }
+    let passed = result.is_error != Some(true);
+    if let Some(image) = result.content.iter().find_map(|block| block.as_image()) {
+        std::fs::write(&failure_image, STANDARD.decode(&image.data)?)?;
+        writeln!(stdout, "Difference image: {}", failure_image.display())?;
+    }
+    Ok(if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// `$XDG_DATA_HOME/wayai/<sub>`, or `~/.local/share/wayai/<sub>`.
+fn data_dir(sub: &str) -> Result<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .context("neither XDG_DATA_HOME nor HOME is set; pass --goldens")?;
-    Ok(data.join("wayai").join("goldens"))
+        .with_context(|| format!("neither XDG_DATA_HOME nor HOME is set; pass --{sub}"))?;
+    Ok(data.join("wayai").join(sub))
 }
 
 /// Cancels `shutdown` on Ctrl+C or SIGTERM.

@@ -23,6 +23,7 @@ wayai-core.workspace = true
 wayai-compositor.workspace = true
 wayai-mcp.workspace = true
 wayai-viewer.workspace = true
+wayai-record.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 jpeg-decoder.workspace = true

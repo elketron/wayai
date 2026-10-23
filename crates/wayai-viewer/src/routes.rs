@@ -7,30 +7,47 @@ use axum::response::{Html, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
 use serde_json::{Value, json};
-use wayai_core::{AnnotationStore, Command, CommandSink, request};
+use wayai_core::{Annotation, AnnotationStore, Command, CommandSink, request};
+use wayai_record::Recorder;
 
 use crate::annotation_input::{self, BatchInput};
 use crate::annotation_status::{self, BatchStatusView};
 use crate::frame_feed::FrameFeed;
 use crate::viewer_state::ViewerState;
-use crate::{host_guard, page};
+use crate::{host_guard, page, recording_routes};
 
 /// The viewer's routes. With `loopback_only`, requests must name a loopback host.
 /// Call from within a tokio runtime: it starts the frame capture task.
 pub fn router(
     sink: Arc<dyn CommandSink>,
     store: Arc<AnnotationStore>,
+    recorder: Recorder,
     loopback_only: bool,
 ) -> Router {
     let state = ViewerState {
         feed: FrameFeed::start(Arc::clone(&sink)),
         store,
         sink,
+        recorder,
     };
     let router = Router::new()
         .route("/view", get(Html(page::HTML)))
         .route("/view/ws", get(stream))
         .route("/view/annotations", post(annotate).get(statuses))
+        .route("/view/recordings", get(recording_routes::list))
+        .route("/view/recordings/{name}", get(recording_routes::player))
+        .route(
+            "/view/recordings/{name}/timeline",
+            get(recording_routes::timeline),
+        )
+        .route(
+            "/view/recordings/{name}/frames/{index}",
+            get(recording_routes::frame),
+        )
+        .route(
+            "/view/recordings/{name}/checkpoints/{file}",
+            get(recording_routes::checkpoint),
+        )
         .with_state(state);
     if loopback_only {
         return router.layer(middleware::from_fn(host_guard::loopback_only));
@@ -93,7 +110,16 @@ async fn annotate(
         .await
         .map_err(unavailable)?;
     let app = apps.iter().find(|app| app.visible).map(|app| app.id);
+    let marks = annotations.len();
+    let comments = annotations
+        .iter()
+        .filter_map(|annotation| match annotation {
+            Annotation::Comment { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
     let id = state.store.submit(app, annotations, frame);
+    state.recorder.log_annotation(id, marks, comments);
     tracing::info!(id, "annotation batch received");
     Ok(Json(json!({ "id": id })))
 }

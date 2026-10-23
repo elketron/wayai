@@ -13,8 +13,10 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router
 use serde_json::{Value, json as json_value};
 use wayai_core::{
     AnnotationStore, AppId, Command, CommandError, CommandSink, GoldenName, InputAction, KeyCombo,
-    LaunchSpec, MouseButton, Region, Resolution, Scale, ScreenPoint, request, visual_diff,
+    LaunchSpec, MouseButton, RecordingName, Region, Resolution, Scale, ScreenPoint, request,
+    visual_diff,
 };
+use wayai_record::{Recorder, ToolCallRecord};
 
 use crate::assertion::{self, Expectation, Verdict};
 use crate::golden::Golden;
@@ -22,10 +24,11 @@ use crate::golden_store::{self, GoldenStore};
 use crate::image;
 use crate::params::{
     AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, DragParams,
-    FrameStatsParams, KeyParams, LaunchParams, LogsParams, PointParams, ReplyAnnotationParams,
-    SaveGoldenParams, ScreenshotParams, ScrollParams, TypeTextParams, WaitForChangeParams,
-    WaitParams, WaitUntilSettledParams,
+    FrameStatsParams, KeyParams, LaunchParams, LogsParams, PointParams, RecordingParams,
+    ReplayParams, ReplyAnnotationParams, SaveGoldenParams, ScreenshotParams, ScrollParams,
+    TypeTextParams, WaitForChangeParams, WaitParams, WaitUntilSettledParams,
 };
+use crate::replay::{self, ReplayOptions, ReplayReport};
 use crate::shared::Shared;
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
@@ -42,6 +45,15 @@ const MAX_QUIET_MS: u64 = 10_000;
 const DEFAULT_SETTLE_TIMEOUT_MS: u64 = 10_000;
 /// Default per-channel tolerance for visual assertions.
 const DEFAULT_TOLERANCE: u8 = 8;
+const DEFAULT_CHECKPOINT_TIMEOUT_MS: u64 = 5_000;
+/// Tools left out of recordings: recording control, and replays (their steps would be
+/// replayed twice).
+const UNRECORDED: [&str; 4] = [
+    "start_recording",
+    "stop_recording",
+    "list_recordings",
+    "replay",
+];
 
 const INSTRUCTIONS: &str = "\
 wayai is a Wayland compositor you operate. It shows exactly one app at a time, filling the \
@@ -70,6 +82,7 @@ pub struct WayaiServer {
     sink: Arc<dyn CommandSink>,
     annotations: Arc<AnnotationStore>,
     goldens: Arc<GoldenStore>,
+    recorder: Recorder,
     tool_router: ToolRouter<Self>,
 }
 
@@ -81,6 +94,7 @@ impl WayaiServer {
             sink: shared.sink,
             annotations: shared.annotations,
             goldens: shared.goldens,
+            recorder: shared.recorder,
             tool_router: Self::tool_router(),
         }
     }
@@ -538,6 +552,224 @@ impl WayaiServer {
         json(&json_value!({ "dir": dir, "goldens": listed }))
     }
 
+    #[tool(
+        description = "Start recording the session: the screen as video frames plus a \
+                       timeline of your tool calls and the user's annotations. Screenshots \
+                       you take become checkpoints. Watch it in the viewer under \
+                       /view/recordings, and replay it later as a regression test."
+    )]
+    async fn start_recording(&self, Parameters(params): Parameters<RecordingParams>) -> ToolResult {
+        let name = match RecordingName::new(&params.name) {
+            Ok(name) => name,
+            Err(err) => return failure(err),
+        };
+        let screen = match request(self.sink.as_ref(), Command::CleanScreenshot).await {
+            Ok(screen) => screen.resolution(),
+            Err(err) => return failure(err),
+        };
+        let apps = match request(self.sink.as_ref(), Command::ListApps).await {
+            Ok(apps) => apps.into_iter().map(|app| app.command).collect(),
+            Err(err) => return failure(err),
+        };
+        match self
+            .recorder
+            .start(name.clone(), Arc::clone(&self.sink), screen, apps)
+        {
+            Ok(dir) => text(format!(
+                "Recording {:?} into {}. Stop it with stop_recording.",
+                name.as_str(),
+                dir.display()
+            )),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(description = "Stop the recording started with start_recording.")]
+    async fn stop_recording(&self) -> ToolResult {
+        match self.recorder.stop() {
+            Ok(summary) => text(format!(
+                "Stopped recording {:?}: {}, {} frames, {} timeline events. Watch it in \
+                 the viewer at /view/recordings/{}, or replay it with replay.",
+                summary.name,
+                seconds(summary.duration_ms.unwrap_or(0)),
+                summary.frames,
+                summary.events,
+                summary.name
+            )),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(description = "The saved recordings, and the one in progress if any.")]
+    async fn list_recordings(&self) -> ToolResult {
+        match wayai_record::list(self.recorder.root()) {
+            Ok(recordings) => json(&json_value!({
+                "dir": self.recorder.root().display().to_string(),
+                "recording_now": self.recorder.active().map(|name| name.to_string()),
+                "recordings": recordings,
+            })),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(
+        description = "Replay a recording as a regression test: run its actions again \
+                       (launches, clicks, typing, keys, app switching), waiting for the screen \
+                       to settle between them, and compare every screenshot taken while \
+                       recording with the screen now. Reports the checks that failed, with \
+                       an image of the first difference. Starts from an empty screen."
+    )]
+    async fn replay(&self, Parameters(params): Parameters<ReplayParams>) -> ToolResult {
+        let timeout_ms = params
+            .checkpoint_timeout_ms
+            .unwrap_or(DEFAULT_CHECKPOINT_TIMEOUT_MS);
+        if timeout_ms > MAX_WAIT_MS {
+            return failure(format!(
+                "checkpoint_timeout_ms can be at most {MAX_WAIT_MS}"
+            ));
+        }
+        let name = match RecordingName::new(&params.name) {
+            Ok(name) => name,
+            Err(err) => return failure(err),
+        };
+        if self.recorder.active().as_ref() == Some(&name) {
+            return failure("that recording is still running; stop_recording first");
+        }
+        let timeline = match wayai_record::load(self.recorder.root(), &name) {
+            Ok(timeline) => timeline,
+            Err(err) => return failure(err),
+        };
+        if let Err(err) = self
+            .clear_screen(params.kill_running.unwrap_or(false))
+            .await
+        {
+            return failure(err);
+        }
+        let options = ReplayOptions {
+            checkpoint_timeout: Duration::from_millis(timeout_ms),
+            tolerance: params.tolerance.unwrap_or(DEFAULT_TOLERANCE),
+        };
+        let root = self.recorder.root();
+        let report = replay::run(self, self.sink.as_ref(), root, &name, &timeline, &options).await;
+        Ok(report_result(&name, &report))
+    }
+
+    /// Replays a recording outside an MCP session, for `wayai --replay`, with the default
+    /// timeouts and tolerance.
+    ///
+    /// # Errors
+    /// Only internal errors; a failed replay is a result with `is_error` set.
+    pub async fn run_replay(&self, name: &str) -> ToolResult {
+        let params = ReplayParams {
+            name: name.to_owned(),
+            checkpoint_timeout_ms: None,
+            tolerance: None,
+            kill_running: None,
+        };
+        self.replay(Parameters(params)).await
+    }
+
+    /// Makes sure no app is running before a replay: kills them if `kill`, else refuses.
+    async fn clear_screen(&self, kill: bool) -> Result<(), String> {
+        let apps = request(self.sink.as_ref(), Command::ListApps)
+            .await
+            .map_err(|err| err.to_string())?;
+        if apps.is_empty() {
+            return Ok(());
+        }
+        if !kill {
+            let running: Vec<String> = apps
+                .iter()
+                .map(|app| format!("{} ({})", app.id, app.command))
+                .collect();
+            return Err(format!(
+                "apps are running: {}. A replay starts from an empty screen; kill them, or \
+                 pass kill_running: true.",
+                running.join(", ")
+            ));
+        }
+        for app in apps {
+            request(self.sink.as_ref(), |reply| Command::Kill(app.id, reply))
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Runs a recorded tool call again, for `replay`. `None` for calls a replay skips:
+    /// ones that only look (screenshots, lists, logs, stats) or concern annotations,
+    /// goldens or recordings.
+    pub(crate) async fn replay_step(&self, tool: &str, args: Value) -> Option<ToolResult> {
+        macro_rules! run {
+            ($method:ident) => {
+                match serde_json::from_value(args) {
+                    Ok(params) => self.$method(Parameters(params)).await,
+                    Err(err) => failure(format!("recorded arguments no longer fit: {err}")),
+                }
+            };
+        }
+        Some(match tool {
+            "launch" => run!(launch),
+            "click" => run!(click),
+            "double_click" => run!(double_click),
+            "drag" => run!(drag),
+            "scroll" => run!(scroll),
+            "move" => run!(move_pointer),
+            "type_text" => run!(type_text),
+            "key" => run!(key),
+            "switch_to" => run!(switch_to),
+            "kill" => run!(kill),
+            "restart" => run!(restart),
+            "wait" => run!(wait),
+            "wait_for_change" => run!(wait_for_change),
+            "wait_until_settled" => run!(wait_until_settled),
+            "assert_screen" => run!(assert_screen),
+            _ => return None,
+        })
+    }
+
+    /// Logs a finished tool call to the recording in progress; a screenshot also gets a
+    /// cursor-free checkpoint for replays.
+    async fn record_call(
+        &self,
+        tool: &str,
+        args: Value,
+        called_at: std::time::Instant,
+        result: &CallToolResult,
+    ) {
+        if self.recorder.active().is_none() || UNRECORDED.contains(&tool) {
+            return;
+        }
+        let checkpoint = if tool == "screenshot" && result.is_error != Some(true) {
+            self.checkpoint().await
+        } else {
+            None
+        };
+        let output: Vec<&str> = result
+            .content
+            .iter()
+            .filter_map(|block| block.as_text())
+            .map(|text| text.text.as_str())
+            .collect();
+        self.recorder.log_tool_call(ToolCallRecord {
+            tool: tool.to_owned(),
+            args,
+            ok: result.is_error != Some(true),
+            result: output.join("\n"),
+            called_at,
+            duration: called_at.elapsed(),
+            checkpoint,
+        });
+    }
+
+    async fn checkpoint(&self) -> Option<String> {
+        let screen = request(self.sink.as_ref(), Command::CleanScreenshot)
+            .await
+            .ok()?;
+        let png = image::encode_png(&screen).ok()?;
+        self.recorder.save_checkpoint(&png)
+    }
+
     /// Why the screen did not settle, for the agent.
     async fn still_changing(&self, timeout_ms: u64) -> String {
         let stats = request(self.sink.as_ref(), |reply| Command::FrameStats(None, reply)).await;
@@ -567,9 +799,14 @@ impl ServerHandler for WayaiServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool = request.name.clone();
+        let tool = request.name.to_string();
+        let args = request.arguments.clone().map_or(Value::Null, Value::Object);
+        let called_at = std::time::Instant::now();
         let context = ToolCallContext::new(self, request, context);
         let mut response = self.tool_router.call(context).await?;
+        if let CallToolResponse::Complete(result) = &response {
+            self.record_call(&tool, args, called_at, result).await;
+        }
         let unread = self.annotations.unread_ids();
         if tool != "annotations"
             && !unread.is_empty()
@@ -587,6 +824,49 @@ impl ServerHandler for WayaiServer {
             .with_server_info(Implementation::new("wayai", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
+}
+
+/// `ms` as seconds with one decimal, e.g. "12.3 s".
+fn seconds(ms: u64) -> String {
+    format!("{}.{} s", ms / 1000, ms % 1000 / 100)
+}
+
+/// The tool result for a replay: success if every check passed, else a tool error listing
+/// the failures with an image of the first one that has a picture.
+fn report_result(name: &RecordingName, report: &ReplayReport) -> CallToolResult {
+    let mut summary = format!(
+        "Replayed {:?}: {} actions run, {} checks, {} failed, {} recorded calls skipped.",
+        name.as_str(),
+        report.actions,
+        report.checks,
+        report.failures.len(),
+        report.skipped
+    );
+    for note in &report.notes {
+        let _ = write!(summary, "\nNote: {note}");
+    }
+    for failure in &report.failures {
+        let _ = write!(
+            summary,
+            "\nStep {} ({} at {}): {}",
+            failure.step,
+            failure.tool,
+            seconds(failure.t_ms),
+            failure.message
+        );
+    }
+    if report.failures.is_empty() {
+        return CallToolResult::success(vec![ContentBlock::text(summary)]);
+    }
+    let mut content = vec![ContentBlock::text(summary)];
+    if let Some(image) = report
+        .failures
+        .iter()
+        .find_map(|failure| failure.image.clone())
+    {
+        content.push(ContentBlock::image(image, "image/png"));
+    }
+    CallToolResult::error(content)
 }
 
 /// The tool result for a visual assertion: success on a match, a tool error with the diff

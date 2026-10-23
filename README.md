@@ -40,6 +40,9 @@ Options:
 | `--render-node PATH` | | Pick a GPU, e.g. `/dev/dri/renderD128` |
 | `--no-xwayland` | | Wayland apps only |
 | `--goldens DIR` | `~/.local/share/wayai/goldens` | Where golden screenshots are kept |
+| `--recordings DIR` | `~/.local/share/wayai/recordings` | Where session recordings are kept |
+| `--record NAME` | | Record the session from the start |
+| `--replay NAME` | | Replay a recording in a fresh session, print the report, exit 1 on failure |
 
 `RUST_LOG` controls logging (default `info`, to stderr).
 
@@ -54,6 +57,7 @@ Options:
 | `wait`, `wait_for_change`, `wait_until_settled` | Pause, wait until the screen changes, or until it stops changing |
 | `frame_stats` | An app's frame rate, jank and time to first frame |
 | `save_golden`, `assert_screen`, `list_goldens` | Visual assertions: compare the screen (or a region) with a saved golden screenshot |
+| `start_recording`, `stop_recording`, `list_recordings`, `replay` | Record a session (screen + timeline of actions and annotations), watch it at `/view/recordings`, replay it as a regression test |
 | `annotations`, `reply_annotation` | Read what the person drew in the viewer, answer and resolve it |
 
 ## Layout
@@ -63,7 +67,8 @@ crates/
   wayai-core/        shared types: commands, geometry, screenshots, annotations
   wayai-compositor/  smithay compositor: rendering, input injection, app stack, Xwayland
   wayai-mcp/         MCP server (streamable HTTP)
-  wayai-viewer/      browser viewer and annotation endpoints
+  wayai-viewer/      browser viewer, annotation endpoints and recording player
+  wayai-record/      session recording on disk
   wayai/             the binary
 test-client/         Wayland and X11 test clients for the end-to-end tests
 ```

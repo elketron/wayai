@@ -5,7 +5,6 @@ use std::time::Duration;
 use tokio::sync::watch;
 use wayai_core::{Command, CommandSink, Screenshot, request};
 
-use crate::encode;
 use crate::frame::Frame;
 
 /// How often the screen is captured while someone is watching.
@@ -73,7 +72,7 @@ async fn capture(sink: Arc<dyn CommandSink>, feed: FrameFeed) {
         if previous.as_ref() == Some(&shot) {
             continue;
         }
-        let jpeg = match encode::jpeg(&shot) {
+        let jpeg = match wayai_record::jpeg(&shot) {
             Ok(jpeg) => jpeg,
             Err(err) => {
                 tracing::warn!(%err, "could not encode a viewer frame");

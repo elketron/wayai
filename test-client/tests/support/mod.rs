@@ -18,7 +18,8 @@ use wayai_core::{
     Screenshot, request_blocking,
 };
 
-/// What the MCP server shares, with goldens in a fresh temporary directory per call.
+/// What the MCP server shares, with goldens and recordings in a fresh temporary directory
+/// per call.
 pub fn shared(
     sink: std::sync::Arc<dyn wayai_core::CommandSink>,
     annotations: std::sync::Arc<wayai_core::AnnotationStore>,
@@ -26,7 +27,7 @@ pub fn shared(
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "wayai-test-goldens-{}-{}",
+        "wayai-test-data-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -34,7 +35,8 @@ pub fn shared(
     wayai_mcp::Shared {
         sink,
         annotations,
-        goldens: std::sync::Arc::new(wayai_mcp::GoldenStore::new(dir)),
+        goldens: std::sync::Arc::new(wayai_mcp::GoldenStore::new(dir.join("goldens"))),
+        recorder: wayai_record::Recorder::new(dir.join("recordings")),
     }
 }
 

@@ -157,6 +157,26 @@ pub struct AssertScreenParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordingParams {
+    /// Name of the recording: letters, digits, '-', '_' and '.'.
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReplayParams {
+    /// The recording to replay, as given to `start_recording`.
+    pub name: String,
+    /// How long each recorded screenshot may take to match again, in milliseconds
+    /// (default 5000, at most 60000).
+    pub checkpoint_timeout_ms: Option<u64>,
+    /// Allowed difference per color channel when comparing screenshots (default 8).
+    pub tolerance: Option<u8>,
+    /// Kill running apps first; a replay starts from an empty screen (default false: fail
+    /// if apps are running).
+    pub kill_running: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct FrameStatsParams {
     /// App id; the visible app if left out.
     pub id: Option<u32>,

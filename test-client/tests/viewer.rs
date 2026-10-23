@@ -21,7 +21,8 @@ async fn serve_viewer(sink: Arc<dyn CommandSink>) -> std::net::SocketAddr {
         .local_addr()
         .expect("a bound listener has an address");
     let store = Arc::new(wayai_core::AnnotationStore::default());
-    let app = wayai_viewer::router(sink, store, true);
+    let recorder = wayai_record::Recorder::new(std::env::temp_dir().join("wayai-test-unused"));
+    let app = wayai_viewer::router(sink, store, recorder, true);
     tokio::spawn(async move { axum::serve(listener, app).await });
     address
 }

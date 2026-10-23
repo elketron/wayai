@@ -7,11 +7,12 @@
 
 mod annotation_input;
 mod annotation_status;
-mod encode;
 mod frame;
 mod frame_feed;
 mod host_guard;
 mod page;
+mod recording_page;
+mod recording_routes;
 mod routes;
 mod viewer_state;
 

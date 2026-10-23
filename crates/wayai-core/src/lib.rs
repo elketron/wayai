@@ -9,11 +9,13 @@ mod app_id;
 mod command;
 mod command_sink;
 mod error;
+mod file_name;
 mod frame_stats;
 mod golden_name;
 mod input;
 mod key_combo;
 mod raster;
+mod recording_name;
 mod region;
 mod request;
 mod resolution;
@@ -31,13 +33,14 @@ pub use app_id::AppId;
 pub use command::{Command, Reply};
 pub use command_sink::CommandSink;
 pub use error::{
-    AnnotationError, CommandError, GoldenNameError, KeyComboError, ResolutionError, ScaleError,
+    AnnotationError, CommandError, KeyComboError, NameError, ResolutionError, ScaleError,
     ScreenshotError,
 };
 pub use frame_stats::FrameStats;
 pub use golden_name::GoldenName;
 pub use input::{InputAction, Modifier, MouseButton};
 pub use key_combo::KeyCombo;
+pub use recording_name::RecordingName;
 pub use region::Region;
 pub use request::{request, request_blocking};
 pub use resolution::Resolution;

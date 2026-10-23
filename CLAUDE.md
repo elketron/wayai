@@ -24,7 +24,8 @@ crates/
   wayai-core/        Command/Response types, AppId, geometry, errors. No smithay, no tokio.
   wayai-compositor/  smithay: state, xdg-shell, renderer, input injection, app stack, processes
   wayai-mcp/         rmcp server, tool schemas, tool <-> Command translation
-  wayai-viewer/      browser viewer: /view page + /view/ws JPEG frame stream
+  wayai-viewer/      browser viewer: /view page + /view/ws JPEG frame stream, recording player
+  wayai-record/      session recording: frames + timeline on disk, reading them back
   wayai/             binary: CLI args, wires event loop + runtime + channel together
 test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 twin that draw known
                      patterns and log received input
@@ -65,6 +66,16 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   an optional timeout to wait for a match; a failure is a tool error with the differing
   count, their bounds and a golden | current | diff image. The comparison is pure
   (`wayai_core::visual_diff`); storage lives in `wayai-mcp` (`GoldenStore`).
+- **Recording and replay:** a `Recorder` (shared by MCP and the viewer, one recording at a
+  time) writes `<recordings>/<name>/`: `meta.json`, changed frames at 5 fps as JPEG
+  (`frames/`, `frames.jsonl`), and `events.jsonl` with every MCP tool call (logged by the
+  `call_tool` wrapper; recording control and `replay` are not logged) and every annotation
+  batch. Each agent screenshot also saves a cursor-free checkpoint PNG. The viewer plays
+  recordings at `/view/recordings`. `replay` (and `wayai --replay NAME`, exit status for CI)
+  starts from an empty screen, runs recorded actions again through the same tool methods
+  (`WayaiServer::replay_step`), remaps app ids from launch results, waits for the screen to
+  settle after each action, compares every checkpoint with a timeout, and re-runs recorded
+  `assert_screen` calls.
 - **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are
   read back from it. `--renderer auto` (default) composites with GLES on the first hardware
   GPU that EGL lists (opened through EGL's device platform on its render node, no GBM) and
@@ -138,7 +149,8 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 `type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
 `wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
 `resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`, `save_golden`,
-`assert_screen`, `list_goldens`.
+`assert_screen`, `list_goldens`, `start_recording`, `stop_recording`, `list_recordings`,
+`replay`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.
