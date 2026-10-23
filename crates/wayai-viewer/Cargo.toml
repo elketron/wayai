@@ -1,0 +1,18 @@
+[package]
+name = "wayai-viewer"
+description = "Browser viewer for watching a wayai session live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wayai-core.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+jpeg-encoder.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

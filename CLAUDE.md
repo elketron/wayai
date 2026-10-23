@@ -24,6 +24,7 @@ crates/
   wayai-core/        Command/Response types, AppId, geometry, errors. No smithay, no tokio.
   wayai-compositor/  smithay: state, xdg-shell, renderer, input injection, app stack, processes
   wayai-mcp/         rmcp server, tool schemas, tool <-> Command translation
+  wayai-viewer/      browser viewer: /view page + /view/ws JPEG frame stream
   wayai/             binary: CLI args, wires event loop + runtime + channel together
 test-client/         small SCTK Wayland client that draws known patterns and logs received input
 ```
@@ -34,6 +35,10 @@ test-client/         small SCTK Wayland client that draws known patterns and log
 - **Crate boundaries:** `wayai-mcp` never sees smithay types; `wayai-compositor` never sees MCP
   types. `wayai-core` is the contract between them.
 - **MCP transport:** streamable HTTP, bound to localhost by default.
+- **Viewer:** `/view` on the same address streams the screen to a browser over a WebSocket
+  (JPEG frames, ~10 fps, only while someone watches and only when the screen changed). It
+  shows what agent screenshots show; viewer chrome lives only in the page. View-only for
+  now. On loopback, MCP and viewer both refuse non-loopback `Host` headers.
 - **Renderer (v1):** smithay's Pixman software renderer, headless. Screenshots are read from
   the compositor's own framebuffer. GPU/GLES is v2.
 - **Output:** one virtual output, default 1280x800 (`--resolution`). `launch` can give an app
@@ -80,6 +85,7 @@ how to reproduce, what was ruled out, and next steps. Check there before chasing
 ```sh
 cargo run -p wayai -- --resolution 1280x800 --listen 127.0.0.1:7878
 claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
+# watch the session: http://127.0.0.1:7878/view
 ```
 
 `RUST_LOG` controls logging (default `info`, to stderr).

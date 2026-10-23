@@ -11,5 +11,5 @@ mod tool_result;
 mod views;
 mod wait;
 
-pub use serve::serve;
+pub use serve::{router, serve};
 pub use server::WayaiServer;

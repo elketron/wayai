@@ -54,11 +54,35 @@ async fn main() -> Result<()> {
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
     let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
-    let served = wayai_mcp::serve(sink, listener, shutdown).await;
+    let served = serve(sink, listener, shutdown).await;
 
     tracing::info!("shutting down");
     tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
     served
+}
+
+/// Serves the MCP endpoint and the browser viewer together until `shutdown`.
+async fn serve(
+    sink: Arc<dyn CommandSink>,
+    listener: TcpListener,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    let address = listener.local_addr()?;
+    let loopback_only = address.ip().is_loopback();
+    if !loopback_only {
+        tracing::warn!(%address, "MCP and viewer are reachable from the network");
+    }
+    let app = wayai_mcp::router(Arc::clone(&sink), loopback_only, &shutdown)
+        .merge(wayai_viewer::router(sink, loopback_only));
+    tracing::info!(
+        mcp = %format!("http://{address}/mcp"),
+        viewer = %format!("http://{address}/view"),
+        "serving"
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await?;
+    Ok(())
 }
 
 /// Cancels `shutdown` on Ctrl+C or SIGTERM.
