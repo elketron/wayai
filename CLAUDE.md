@@ -42,11 +42,20 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   framebuffer. The keyboard uses a fixed US layout; text outside it is typed on generated
   keymaps that use only the layout's spare keycodes (toolkits such as Qt also act on raw
   keycodes, so reusing a real key's code would trigger that key).
-- **Windows:** xdg-shell only (no XWayland in v1). Every toplevel is configured fullscreen at
-  the output size. Popups render as part of their parent's surface tree. Secondary toplevels
+- **Windows:** xdg-shell and X11 (through Xwayland). Every toplevel is configured fullscreen
+  at the output size. Popups render as part of their parent's surface tree. Secondary toplevels
   of an app are stacked; the topmost is shown. A client that ignores its configured size is
   drawn at (0,0) on black. A window joins the stack only after its first buffer, so the
   previous app stays visible until the new one has drawn.
+- **Xwayland:** started with the compositor (`--no-xwayland` to skip; wayai runs
+  Wayland-only if it fails). Apps get its `DISPLAY`, never the host's. X11 windows join the
+  same stack as Wayland ones; override-redirect windows (menus, tooltips) are drawn above
+  the visible window. X11 windows are tied to apps by the owning pid from the X-Resource
+  extension (fallback `_NET_WM_PID`) and its process group. Text outside the US layout is
+  typed into X11 windows by writing the X server's keyboard mapping directly on the spare
+  keycodes, because Xwayland does not reliably pass Wayland keymap changes on to X11 apps.
+  Keymaps are only switched back when needed, since X11 apps fetch the new mapping after
+  the fact.
 - **App stack:** `launch` stacks the new app on top; it never kills a running app. Each app
   gets its own Wayland socket (`<main socket>-app<id>`), which ties every client it or its
   children open to its `AppId`. Apps run in their own process group with `DISPLAY` removed.

@@ -5,9 +5,11 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+use smithay::xwayland::X11Surface;
 use wayai_core::AppId;
 
 use crate::client_state::ClientState;
+use crate::x11_app::X11App;
 
 /// All toplevel windows. A window joins the stack, on top, once it has drawn its first
 /// buffer; until then it waits in `pending`, so the previous app stays on screen instead of
@@ -18,6 +20,8 @@ pub struct WindowStack {
     windows: Vec<Window>,
     /// Windows that have not drawn anything yet.
     pending: Vec<Window>,
+    /// X11 override-redirect windows (menus, tooltips), drawn above the visible window.
+    overlays: Vec<Window>,
 }
 
 impl WindowStack {
@@ -48,11 +52,36 @@ impl WindowStack {
         self.windows.len() != before
     }
 
+    pub fn add_overlay(&mut self, window: Window) {
+        self.overlays.push(window);
+    }
+
+    pub fn overlays(&self) -> &[Window] {
+        &self.overlays
+    }
+
+    pub fn is_overlay(&self, surface: &X11Surface) -> bool {
+        self.overlays
+            .iter()
+            .any(|window| window.x11_surface() == Some(surface))
+    }
+
+    /// Forgets the X11 window, wherever it is. Returns whether anything on screen changed.
+    pub fn remove_x11(&mut self, surface: &X11Surface) -> bool {
+        let is_other = |window: &Window| window.x11_surface() != Some(surface);
+        self.pending.retain(is_other);
+        let before = self.windows.len() + self.overlays.len();
+        self.windows.retain(is_other);
+        self.overlays.retain(is_other);
+        self.windows.len() + self.overlays.len() != before
+    }
+
     /// The window, mapped or pending, whose toplevel owns `surface`.
     pub fn find(&self, surface: &WlSurface) -> Option<&Window> {
         self.windows
             .iter()
             .chain(&self.pending)
+            .chain(&self.overlays)
             .find(|window| owns(window, surface))
     }
 
@@ -80,13 +109,20 @@ fn has_buffer(window: &Window) -> bool {
         .unwrap_or(false)
 }
 
-/// The app whose socket the window's client connected through.
+/// The app a window belongs to: for Wayland windows, the app whose socket the client
+/// connected through; for X11 windows, the app recorded when the window was mapped.
 pub fn app_of(window: &Window) -> Option<AppId> {
+    if window.is_x11() {
+        return window.user_data().get::<X11App>()?.0;
+    }
     let client = window.toplevel()?.wl_surface().client()?;
     client.get_data::<ClientState>()?.app
 }
 
 pub fn title_of(window: &Window) -> Option<String> {
+    if let Some(x11) = window.x11_surface() {
+        return Some(x11.title()).filter(|title| !title.is_empty());
+    }
     let toplevel = window.toplevel()?;
     with_states(toplevel.wl_surface(), |states| {
         let data = states.data_map.get::<XdgToplevelSurfaceData>()?;

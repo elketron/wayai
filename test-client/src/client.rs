@@ -1,5 +1,3 @@
-use std::io::Write;
-
 use anyhow::{Context, Result};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -22,7 +20,7 @@ use smithay_client_toolkit::shell::xdg::window::{
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
-use test_client::event::ClientEvent;
+use test_client::event::{ClientEvent, emit};
 use test_client::pattern;
 
 /// Size used when the compositor leaves the choice to us.
@@ -120,16 +118,6 @@ fn report_pointer_event(event: &PointerEvent) {
         PointerEventKind::Leave { .. } => return,
     };
     emit(&reported);
-}
-
-/// Writes one event as a JSON line on stdout, the channel tests read.
-fn emit(event: &ClientEvent) {
-    let result = serde_json::to_string(event)
-        .map_err(anyhow::Error::from)
-        .and_then(|line| Ok(writeln!(std::io::stdout().lock(), "{line}")?));
-    if let Err(err) = result {
-        tracing::error!(?err, "failed to report event");
-    }
 }
 
 fn key_event(event: &KeyEvent, pressed: bool) -> ClientEvent {

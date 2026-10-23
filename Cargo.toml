@@ -24,12 +24,13 @@ rustix = { version = "1.1.5", features = ["process"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-smithay = { version = "0.7.0", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend"] }
+smithay = { version = "0.7.0", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend", "xwayland"] }
 smithay-client-toolkit = "0.21.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "net", "signal"] }
 tokio-util = "0.7.20"
 tracing = "0.1.44"
+x11rb = { version = "0.13.2", features = ["res"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [workspace.lints.rust]

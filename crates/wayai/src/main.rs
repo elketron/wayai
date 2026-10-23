@@ -21,6 +21,10 @@ struct Args {
     /// Address the MCP server listens on. The endpoint is `/mcp`.
     #[arg(long, default_value = "127.0.0.1:7878")]
     listen: SocketAddr,
+
+    /// Do not start Xwayland; only native Wayland apps can run.
+    #[arg(long)]
+    no_xwayland: bool,
 }
 
 #[tokio::main]
@@ -39,6 +43,7 @@ async fn main() -> Result<()> {
     let compositor = wayai_compositor::spawn(CompositorConfig {
         resolution: args.resolution,
         socket_name: None,
+        xwayland: !args.no_xwayland,
     })?;
     tracing::info!(
         resolution = %args.resolution,

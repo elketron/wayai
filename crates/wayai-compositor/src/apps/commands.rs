@@ -35,7 +35,14 @@ pub fn launch(state: &mut State, spec: LaunchSpec) -> Result<AppInfo, CommandErr
         reason,
     };
     let (socket, token) = open_app_socket(state, id).map_err(spawn_failed)?;
-    let pid = match process::spawn(&spec, &socket, id, 0, &state.process_events) {
+    let pid = match process::spawn(
+        &spec,
+        &socket,
+        state.x11_display,
+        id,
+        0,
+        &state.process_events,
+    ) {
         Ok(pid) => pid,
         Err(err) => {
             state.loop_handle.remove(token);
@@ -149,14 +156,17 @@ fn finish_waiters(state: &mut State, id: AppId, waiters: Vec<ExitWaiter>) {
 }
 
 fn respawn(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
+    let x11_display = state.x11_display;
     let app = state.apps.get_mut(id).ok_or(CommandError::UnknownApp(id))?;
     let run = app.run() + 1;
-    let pid = process::spawn(app.spec(), app.socket(), id, run, &state.process_events).map_err(
-        |err| CommandError::SpawnFailed {
-            command: app.spec().command.clone(),
-            reason: err.to_string(),
-        },
-    )?;
+    let events = &state.process_events;
+    let pid =
+        process::spawn(app.spec(), app.socket(), x11_display, id, run, events).map_err(|err| {
+            CommandError::SpawnFailed {
+                command: app.spec().command.clone(),
+                reason: err.to_string(),
+            }
+        })?;
     app.restarted(pid);
     state.apps.record_restart(id);
     tracing::info!(%id, pid, "restarted app");

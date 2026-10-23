@@ -155,13 +155,15 @@ fn only_the_most_recent_exited_apps_are_kept() {
     let compositor = support::compositor(64, 48);
     let handle = compositor.handle();
 
-    // One more exit than wayai keeps (16), so the first app is forgotten.
+    // One more exit than wayai keeps (16), so the first app is forgotten. Each app exits
+    // before the next starts, so the exit order is the launch order.
     let ids: Vec<AppId> = (0..17)
-        .map(|_| support::launch(handle, support::shell("true")).unwrap().id)
+        .map(|_| {
+            let id = support::launch(handle, support::shell("true")).unwrap().id;
+            support::wait_for_exit(handle, id);
+            id
+        })
         .collect();
-    for &id in &ids[1..] {
-        support::wait_for_exit(handle, id);
-    }
     let first = support::wait_for_logs_gone(handle, ids[0]);
 
     assert_eq!(first, CommandError::UnknownApp(ids[0]));

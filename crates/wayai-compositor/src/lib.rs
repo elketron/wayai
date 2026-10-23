@@ -14,6 +14,7 @@ mod geometry;
 mod handle;
 mod handlers;
 mod input;
+mod keyboard_focus;
 mod loop_data;
 mod loop_wiring;
 mod output_renderer;
@@ -21,6 +22,9 @@ mod running;
 mod spawn;
 mod state;
 mod window_stack;
+mod x11_app;
+mod x11_clients;
+mod xwayland;
 
 pub use config::CompositorConfig;
 pub use error::CompositorError;

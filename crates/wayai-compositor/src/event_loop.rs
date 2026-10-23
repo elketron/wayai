@@ -18,6 +18,7 @@ use crate::client_state::ClientState;
 use crate::loop_data::LoopData;
 use crate::loop_wiring::LoopWiring;
 use crate::state::State;
+use crate::xwayland;
 use crate::{CompositorConfig, CompositorError};
 
 /// How often the visible app gets frame callbacks.
@@ -81,7 +82,10 @@ fn setup(
         process_events,
         socket_name: socket_name.clone(),
     };
-    let state = State::new(&display.handle(), wiring, config.resolution)?;
+    let mut state = State::new(&display.handle(), wiring, config.resolution)?;
+    if config.xwayland {
+        xwayland::start(&mut state, &display.handle());
+    }
 
     tracing::info!(socket = ?socket_name, resolution = %config.resolution, "compositor ready");
     Ok((LoopData { state, display }, sender, socket_name))

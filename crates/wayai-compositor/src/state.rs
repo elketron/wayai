@@ -2,29 +2,33 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use smithay::desktop::{PopupManager, Space, Window};
-use smithay::input::keyboard::KeyboardHandle;
+use smithay::input::keyboard::{KeyboardHandle, Keysym};
 use smithay::input::pointer::PointerHandle;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::channel::Sender;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::utils::{SERIAL_COUNTER, Transform};
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER, Transform};
 use smithay::wayland::compositor::CompositorState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::ShmState;
+use smithay::wayland::xwayland_shell::XWaylandShellState;
+use smithay::xwayland::X11Wm;
 use wayai_core::{Command, CommandError, Resolution};
 
 use crate::CompositorError;
 use crate::apps::{self, AppRegistry, ProcessEvent};
 use crate::geometry;
 use crate::input::{self, KeyLookup};
+use crate::keyboard_focus::KeyboardFocus;
 use crate::loop_data::LoopData;
 use crate::loop_wiring::LoopWiring;
 use crate::output_renderer::OutputRenderer;
 use crate::window_stack::WindowStack;
+use crate::x11_clients::X11Clients;
 
 /// Refresh rate advertised for the virtual output, in millihertz.
 const REFRESH_MHZ: i32 = 60_000;
@@ -38,6 +42,13 @@ pub struct State {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
+    pub xwayland_shell_state: XWaylandShellState,
+    /// The X11 window manager, once Xwayland is ready.
+    pub xwm: Option<X11Wm>,
+    /// Xwayland's display number, for `DISPLAY` in launched apps. `None` without Xwayland.
+    pub x11_display: Option<u32>,
+    /// Finds which process owns an X11 window. `None` without Xwayland.
+    pub x11_clients: Option<X11Clients>,
     #[expect(
         dead_code,
         reason = "kept alive so the xdg-output global stays registered"
@@ -53,6 +64,9 @@ pub struct State {
     pub pointer: PointerHandle<Self>,
     pub keyboard: KeyboardHandle<Self>,
     pub keys: KeyLookup,
+    /// The generated keymap the agent keyboard is on, or `None` while it is on the layout.
+    /// Switched back lazily; see `input::keyboard`.
+    pub generated_keymap: Option<Vec<Keysym>>,
     /// Hidden until the agent first uses the pointer, so untouched screenshots show only apps.
     pub cursor_visible: bool,
     pub space: Space<Window>,
@@ -92,12 +106,17 @@ impl State {
             compositor_state: CompositorState::new::<Self>(display),
             xdg_shell_state: XdgShellState::new::<Self>(display),
             shm_state: ShmState::new::<Self>(display, []),
+            xwayland_shell_state: XWaylandShellState::new::<Self>(display),
+            xwm: None,
+            x11_display: None,
+            x11_clients: None,
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(display),
             seat_state,
             seat,
             pointer,
             keyboard,
             keys,
+            generated_keymap: None,
             cursor_visible: false,
             space,
             popups: PopupManager::default(),
@@ -125,9 +144,7 @@ impl State {
                 // The requester may have given up waiting; that is not our problem.
                 let _ = reply.send(result);
             }
-            Command::Input(action, reply) => {
-                let _ = reply.send(input::apply(self, action));
-            }
+            Command::Input(action, reply) => input::apply(self, action, reply),
             Command::Launch(spec, reply) => {
                 let _ = reply.send(apps::commands::launch(self, spec));
             }
@@ -147,8 +164,9 @@ impl State {
         self.loop_signal.stop();
     }
 
-    /// Makes the top of the window stack the only window in the space, and gives it the
-    /// agent's keyboard focus.
+    /// Makes the top of the window stack the only window in the space, with X11
+    /// override-redirect windows (menus, tooltips) above it, and gives it the agent's
+    /// keyboard focus.
     pub fn show_visible(&mut self) {
         let mapped: Vec<Window> = self.space.elements().cloned().collect();
         for window in &mapped {
@@ -158,10 +176,29 @@ impl State {
         if let Some(window) = &visible {
             self.space.map_element(window.clone(), (0, 0), true);
         }
-        let focus =
-            visible.and_then(|window| window.wl_surface().map(std::borrow::Cow::into_owned));
+        for overlay in self.windows.overlays().to_vec() {
+            let location = overlay.x11_surface().map(|x11| x11.geometry().loc);
+            self.space
+                .map_element(overlay, location.unwrap_or_default(), false);
+        }
+
+        let focus = visible.as_ref().and_then(keyboard_focus);
+        if let (Some(xwm), Some(x11)) = (
+            self.xwm.as_mut(),
+            visible.as_ref().and_then(Window::x11_surface),
+        ) {
+            let _ = x11.set_activated(true);
+            if let Err(err) = xwm.raise_window(x11) {
+                tracing::warn!(%err, "could not raise X11 window");
+            }
+        }
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+    }
+
+    /// The whole output, where every managed window is placed.
+    pub fn output_rect(&self) -> Rectangle<i32, Logical> {
+        Rectangle::from_size(geometry::logical_size(self.resolution))
     }
 
     /// Timestamp for input events: milliseconds since the compositor started, wrapping like
@@ -179,13 +216,21 @@ impl State {
             return;
         };
         let output = self.output.clone();
-        window.send_frame(
-            &self.output,
-            self.started.elapsed(),
-            Some(Duration::ZERO),
-            |_, _| Some(output.clone()),
-        );
+        let now = self.started.elapsed();
+        for window in std::iter::once(window).chain(self.windows.overlays()) {
+            window.send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
     }
+}
+
+fn keyboard_focus(window: &Window) -> Option<KeyboardFocus> {
+    if let Some(x11) = window.x11_surface() {
+        return Some(KeyboardFocus::X11(x11.clone()));
+    }
+    let surface = window.wl_surface()?;
+    Some(KeyboardFocus::Wayland(surface.into_owned()))
 }
 
 fn create_output(display: &DisplayHandle, resolution: Resolution) -> Output {

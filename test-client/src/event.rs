@@ -1,6 +1,8 @@
 //! What `test-client` reports on stdout: one JSON-encoded [`ClientEvent`] per line.
 //! Positions are surface-local, which equals output pixels while the window fills the output.
 
+use std::io::Write;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,4 +48,12 @@ pub enum ClientEvent {
         alt: bool,
         logo: bool,
     },
+}
+
+/// Writes one event as a JSON line on stdout, the channel tests read.
+pub fn emit(event: &ClientEvent) {
+    let Ok(line) = serde_json::to_string(event) else {
+        return;
+    };
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
 }

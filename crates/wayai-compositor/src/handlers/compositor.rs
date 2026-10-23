@@ -6,6 +6,8 @@ use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
 };
 
+use smithay::xwayland::XWaylandClientData;
+
 use crate::client_state::ClientState;
 use crate::state::State;
 
@@ -15,9 +17,12 @@ impl CompositorHandler for State {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(xwayland) = client.get_data::<XWaylandClientData>() {
+            return &xwayland.compositor_state;
+        }
         &client
             .get_data::<ClientState>()
-            .expect("every client is inserted with ClientState")
+            .expect("every client but Xwayland is inserted with ClientState")
             .compositor_state
     }
 
@@ -36,12 +41,17 @@ impl CompositorHandler for State {
             return;
         };
         window.on_commit();
+        let window_is_x11 = window.is_x11();
         if let Some(toplevel) = window.toplevel()
             && !toplevel.is_initial_configure_sent()
         {
             toplevel.send_configure();
         }
         if self.windows.map_if_ready(&root) {
+            tracing::debug!(
+                x11 = window_is_x11,
+                "window drew its first buffer; showing it"
+            );
             self.show_visible();
         }
     }

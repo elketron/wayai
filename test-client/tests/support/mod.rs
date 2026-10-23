@@ -21,10 +21,20 @@ use wayai_core::{
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+/// A compositor without Xwayland, which most tests do not need.
 pub fn compositor(width: u32, height: u32) -> RunningCompositor {
+    spawn_compositor(width, height, false)
+}
+
+pub fn compositor_with_xwayland(width: u32, height: u32) -> RunningCompositor {
+    spawn_compositor(width, height, true)
+}
+
+fn spawn_compositor(width: u32, height: u32, xwayland: bool) -> RunningCompositor {
     wayai_compositor::spawn(CompositorConfig {
         resolution: Resolution::new(width, height).expect("test resolutions are in range"),
         socket_name: None,
+        xwayland,
     })
     .expect("compositor starts")
 }
@@ -144,6 +154,33 @@ pub fn wait_for_logs_gone(handle: &CompositorHandle, id: AppId) -> CommandError 
                 "app was never forgotten: {logs:#?}"
             ),
         }
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Polls an app's stdout, where test clients report events, until an event matches
+/// `wanted`. Returns every event up to and including that one.
+pub fn app_events_until(
+    handle: &CompositorHandle,
+    id: AppId,
+    wanted: impl Fn(&test_client::event::ClientEvent) -> bool,
+) -> Vec<test_client::event::ClientEvent> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let stdout = logs(handle, id).expect("app is known").stdout;
+        let mut events = Vec::new();
+        for line in stdout.lines() {
+            let event = serde_json::from_str(line).expect("test clients write valid events");
+            let done = wanted(&event);
+            events.push(event);
+            if done {
+                return events;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected event never arrived; saw {events:#?}"
+        );
         thread::sleep(POLL_INTERVAL);
     }
 }

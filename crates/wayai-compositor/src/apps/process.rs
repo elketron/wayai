@@ -13,11 +13,14 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use smithay::reexports::calloop::channel::Sender;
 use wayai_core::{AppId, AppStatus, LaunchSpec};
 
+use super::AppRegistry;
+use super::app::App;
 use super::process_event::{ProcessEvent, ProcessEventKind};
 use super::reporter::Reporter;
 
-/// Set for every app so toolkits pick Wayland. `DISPLAY` is removed so nothing can reach
-/// the host's X server. The app's own `env` is applied after these and wins.
+/// Set for every app so toolkits pick Wayland. The host's `DISPLAY` is always replaced, by
+/// Xwayland's or by nothing, so no app can reach the host's X server. The app's own `env`
+/// is applied after these and wins.
 const WAYLAND_DEFAULTS: [(&str, &str); 6] = [
     ("XDG_SESSION_TYPE", "wayland"),
     ("GDK_BACKEND", "wayland"),
@@ -31,10 +34,12 @@ const WAYLAND_DEFAULTS: [(&str, &str); 6] = [
 const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 const READ_CHUNK: usize = 8192;
 
-/// Starts `spec` in its own process group, connected to `socket`. Returns the pid.
+/// Starts `spec` in its own process group, connected to the Wayland `socket` and, if
+/// Xwayland runs, to X display `:x11_display`. Returns the pid.
 pub fn spawn(
     spec: &LaunchSpec,
     socket: &OsStr,
+    x11_display: Option<u32>,
     app: AppId,
     run: u32,
     events: &Sender<ProcessEvent>,
@@ -51,6 +56,9 @@ pub fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    if let Some(display) = x11_display {
+        command.env("DISPLAY", format!(":{display}"));
+    }
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
@@ -143,4 +151,19 @@ fn app_status(status: ExitStatus) -> AppStatus {
         code: status.code(),
         signal: status.signal(),
     }
+}
+
+/// The running app whose process group `pid` is in. Apps start their own group, which their
+/// children inherit, so this finds windows opened by an app's descendants too.
+pub fn owner_of_pid(apps: &AppRegistry, pid: u32) -> Option<AppId> {
+    let group = process_group(pid)?;
+    apps.running().find(|app| app.pid() == group).map(App::id)
+}
+
+/// The process group of `pid`, from `/proc/<pid>/stat`.
+fn process_group(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the parenthesised command name: state, ppid, pgrp, ...
+    let after_name = &stat[stat.rfind(')')? + 1..];
+    after_name.split_whitespace().nth(2)?.parse().ok()
 }

@@ -6,3 +6,5 @@ mod output;
 mod seat;
 mod shm;
 mod xdg_shell;
+mod xwayland_shell;
+mod xwm;

@@ -14,8 +14,10 @@ serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+x11rb.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 wayai-core.workspace = true
 wayai-compositor.workspace = true
 wayai-mcp.workspace = true
