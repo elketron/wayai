@@ -244,3 +244,27 @@ fn generated_characters_never_reuse_a_real_keys_code() {
         "a typed character used Backspace's keycode: {events:#?}"
     );
 }
+
+#[test]
+fn pointer_travels_to_its_target_instead_of_jumping() {
+    // Regression: Swing menus in Android Studio ignored clicks from a pointer that jumped
+    // straight onto an item; they act on hover only after seeing the pointer move.
+    let (compositor, client) = ready_client();
+
+    let at = ScreenPoint::new(200, 120);
+    let button = MouseButton::Left;
+    support::input(compositor.handle(), InputAction::Click { at, button }).unwrap();
+
+    let events = client.events_until(|e| is_button(e, true));
+    let moves: Vec<(f64, f64)> = events
+        .iter()
+        .filter_map(|e| match *e {
+            ClientEvent::PointerEnter { x, y } | ClientEvent::PointerMotion { x, y } => {
+                Some((x, y))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(moves.len() >= 4, "expected a glide, saw {moves:?}");
+    assert_eq!(moves.last(), Some(&(200.0, 120.0)));
+}

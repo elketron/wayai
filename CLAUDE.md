@@ -42,7 +42,9 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   switch happens at launch, before the app's window exists, because apps like the Android
   emulator size themselves to the screen at startup; it reverts if no window appears.
 - **Input:** injected directly into a smithay `Seat` owned by the agent, not through the
-  virtual-keyboard/pointer protocols. The agent cursor is a render element drawn into the
+  virtual-keyboard/pointer protocols. Pointer actions glide to their target in paced
+  motion steps (about 10 ms apart), because toolkits merge motion events that arrive
+  together and some act on hover only after seeing the pointer move (Swing menus). The agent cursor is a render element drawn into the
   framebuffer. The keyboard uses a fixed US layout; text outside it is typed on generated
   keymaps that use only the layout's spare keycodes (toolkits such as Qt also act on raw
   keycodes, so reusing a real key's code would trigger that key).
