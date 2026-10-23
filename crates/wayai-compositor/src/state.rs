@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::keyboard::{KeyboardHandle, Keysym};
 use smithay::input::pointer::PointerHandle;
+use smithay::input::touch::TouchHandle;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::channel::Sender;
@@ -81,6 +82,7 @@ pub struct State {
     /// The agent's seat. Its input is injected by the compositor, never read from hardware.
     pub seat: Seat<Self>,
     pub pointer: PointerHandle<Self>,
+    pub touch: TouchHandle<Self>,
     pub keyboard: KeyboardHandle<Self>,
     pub keys: KeyLookup,
     /// The generated keymap the agent keyboard is on, or `None` while it is on the layout.
@@ -134,6 +136,7 @@ impl State {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(display, "agent");
         let pointer = seat.add_pointer();
+        let touch = seat.add_touch();
         let keyboard = seat
             .add_keyboard(input::xkb_config(), 200, 25)
             .map_err(|err| CompositorError::Keyboard(err.to_string()))?;
@@ -157,6 +160,7 @@ impl State {
             seat_state,
             seat,
             pointer,
+            touch,
             keyboard,
             keys,
             generated_keymap: None,

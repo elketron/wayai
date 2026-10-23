@@ -66,6 +66,30 @@ pub struct DragParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SwipeParams {
+    pub from_x: u32,
+    pub from_y: u32,
+    pub to_x: u32,
+    pub to_y: u32,
+    /// How long the finger takes, in milliseconds (default 300, at most 10000). Short
+    /// swipes fling; long ones drag.
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PinchParams {
+    /// Center of the pinch, in output pixels.
+    pub x: u32,
+    pub y: u32,
+    /// Distance between the two fingers at the start, in pixels.
+    pub from_distance: u32,
+    /// Distance at the end: larger than `from_distance` zooms in, smaller zooms out.
+    pub to_distance: u32,
+    /// How long the fingers take, in milliseconds (default 400, at most 10000).
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScrollParams {
     /// Where to scroll, in output pixels.
     pub x: u32,

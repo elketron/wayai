@@ -6,6 +6,8 @@ mod key_lookup;
 mod key_position;
 mod keyboard;
 mod pointer;
+mod surface_at;
+mod touch;
 
 pub use key_lookup::KeyLookup;
 use smithay::input::keyboard::XkbConfig;
@@ -28,6 +30,7 @@ pub fn apply(state: &mut State, action: InputAction, reply: Reply<()>) {
         InputAction::TypeText { text } => keyboard::type_text(state, &text, reply),
         // The requester may have given up waiting.
         InputAction::Key { combo } => drop(reply.send(keyboard::press_combo(state, &combo))),
+        InputAction::Touch(gesture) => touch::perform(state, &gesture, reply),
         pointer_action => pointer::perform(state, &pointer_action, reply),
     }
 }

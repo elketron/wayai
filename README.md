@@ -53,6 +53,7 @@ Options:
 | `launch`, `list_apps`, `switch_to`, `kill`, `restart`, `logs` | Start apps and manage the app stack; read an app's stdout/stderr, including after a crash |
 | `screenshot` | The screen, optionally scaled or cropped |
 | `click`, `double_click`, `drag`, `scroll`, `move` | Pointer input at screen pixels |
+| `tap`, `swipe`, `pinch` | Touch gestures, multi-touch included (e.g. for the Android emulator) |
 | `type_text`, `key` | Keyboard input, including text outside the US layout |
 | `wait`, `wait_for_change`, `wait_until_settled` | Pause, wait until the screen changes, or until it stops changing |
 | `frame_stats` | An app's frame rate, jank and time to first frame |

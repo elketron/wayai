@@ -10,6 +10,7 @@ mod command;
 mod command_sink;
 mod error;
 mod file_name;
+mod finger_path;
 mod frame_stats;
 mod golden_name;
 mod input;
@@ -24,6 +25,7 @@ mod screen_diff;
 mod screen_point;
 mod screenshot;
 mod stored_batch;
+mod touch_gesture;
 pub mod visual_diff;
 
 pub use annotation::{Annotation, AnnotationBatch};
@@ -34,8 +36,9 @@ pub use command::{Command, Reply};
 pub use command_sink::CommandSink;
 pub use error::{
     AnnotationError, CommandError, KeyComboError, NameError, ResolutionError, ScaleError,
-    ScreenshotError,
+    ScreenshotError, TouchError,
 };
+pub use finger_path::FingerPath;
 pub use frame_stats::FrameStats;
 pub use golden_name::GoldenName;
 pub use input::{InputAction, Modifier, MouseButton};
@@ -49,3 +52,4 @@ pub use screen_diff::ScreenDiff;
 pub use screen_point::ScreenPoint;
 pub use screenshot::Screenshot;
 pub use stored_batch::{AgentReply, BatchStatus, StoredBatch};
+pub use touch_gesture::TouchGesture;

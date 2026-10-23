@@ -8,13 +8,12 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState};
-use smithay::desktop::WindowSurfaceType;
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use wayai_core::{CommandError, InputAction, MouseButton, Reply, ScreenPoint};
 
+use super::surface_at::surface_under;
 use crate::state::State;
 
 /// Linux input event codes (`BTN_*` in linux/input-event-codes.h).
@@ -70,8 +69,8 @@ fn plan(state: &State, action: &InputAction) -> Result<VecDeque<Step>, CommandEr
             glide(state, &mut steps, location(state, at)?);
             steps.push_back(Step::Scroll { dx, dy });
         }
-        InputAction::Key { .. } | InputAction::TypeText { .. } => {
-            unreachable!("keyboard actions are not pointer actions")
+        InputAction::Key { .. } | InputAction::TypeText { .. } | InputAction::Touch(_) => {
+            unreachable!("keyboard and touch actions are not pointer actions")
         }
     }
     Ok(steps)
@@ -216,17 +215,6 @@ fn swallowed(state: &mut State, button: MouseButton, button_state: ButtonState) 
     state.dismiss_popups();
     state.swallowed_release = Some(button);
     true
-}
-
-/// The surface under `location` and that surface's origin in compositor space.
-fn surface_under(
-    state: &State,
-    location: Point<f64, Logical>,
-) -> Option<(WlSurface, Point<f64, Logical>)> {
-    let (window, window_origin) = state.space.element_under(location)?;
-    let (surface, surface_offset) =
-        window.surface_under(location - window_origin.to_f64(), WindowSurfaceType::ALL)?;
-    Some((surface, (window_origin + surface_offset).to_f64()))
 }
 
 fn button_code(button: MouseButton) -> u32 {

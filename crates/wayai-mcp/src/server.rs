@@ -13,8 +13,8 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router
 use serde_json::{Value, json as json_value};
 use wayai_core::{
     AnnotationStore, AppId, Command, CommandError, CommandSink, GoldenName, InputAction, KeyCombo,
-    LaunchSpec, MouseButton, RecordingName, Region, Resolution, Scale, ScreenPoint, request,
-    visual_diff,
+    LaunchSpec, MouseButton, RecordingName, Region, Resolution, Scale, ScreenPoint, TouchGesture,
+    request, visual_diff,
 };
 use wayai_record::{Recorder, ToolCallRecord};
 
@@ -24,9 +24,10 @@ use crate::golden_store::{self, GoldenStore};
 use crate::image;
 use crate::params::{
     AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, DragParams,
-    FrameStatsParams, KeyParams, LaunchParams, LogsParams, PointParams, RecordingParams,
-    ReplayParams, ReplyAnnotationParams, SaveGoldenParams, ScreenshotParams, ScrollParams,
-    TypeTextParams, WaitForChangeParams, WaitParams, WaitUntilSettledParams,
+    FrameStatsParams, KeyParams, LaunchParams, LogsParams, PinchParams, PointParams,
+    RecordingParams, ReplayParams, ReplyAnnotationParams, SaveGoldenParams, ScreenshotParams,
+    ScrollParams, SwipeParams, TypeTextParams, WaitForChangeParams, WaitParams,
+    WaitUntilSettledParams,
 };
 use crate::replay::{self, ReplayOptions, ReplayReport};
 use crate::shared::Shared;
@@ -45,6 +46,8 @@ const MAX_QUIET_MS: u64 = 10_000;
 const DEFAULT_SETTLE_TIMEOUT_MS: u64 = 10_000;
 /// Default per-channel tolerance for visual assertions.
 const DEFAULT_TOLERANCE: u8 = 8;
+const DEFAULT_SWIPE_MS: u64 = 300;
+const DEFAULT_PINCH_MS: u64 = 400;
 const DEFAULT_CHECKPOINT_TIMEOUT_MS: u64 = 5_000;
 /// Tools left out of recordings: recording control, and replays (their steps would be
 /// replayed twice).
@@ -166,6 +169,56 @@ impl WayaiServer {
         let done = format!("Dragged from {from} to {to}.");
         self.input(InputAction::Drag { from, to, button }, done)
             .await
+    }
+
+    #[tool(
+        description = "Tap the touchscreen with one finger. For touch-first apps such as the \
+                       Android emulator; desktop apps usually want click."
+    )]
+    async fn tap(&self, Parameters(params): Parameters<PointParams>) -> ToolResult {
+        let at = ScreenPoint::new(params.x, params.y);
+        let gesture = TouchGesture::tap(at);
+        self.input(InputAction::Touch(gesture), format!("Tapped at {at}."))
+            .await
+    }
+
+    #[tool(
+        description = "Slide one finger across the touchscreen, e.g. to scroll a list, \
+                       swipe between pages or open a drawer. Short durations fling."
+    )]
+    async fn swipe(&self, Parameters(params): Parameters<SwipeParams>) -> ToolResult {
+        let from = ScreenPoint::new(params.from_x, params.from_y);
+        let to = ScreenPoint::new(params.to_x, params.to_y);
+        let duration = Duration::from_millis(params.duration_ms.unwrap_or(DEFAULT_SWIPE_MS));
+        match TouchGesture::swipe(from, to, duration) {
+            Ok(gesture) => {
+                let done = format!("Swiped from {from} to {to} in {} ms.", duration.as_millis());
+                self.input(InputAction::Touch(gesture), done).await
+            }
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(
+        description = "Pinch with two fingers on a horizontal line through a center point: \
+                       spreading them (to_distance > from_distance) zooms in, closing them \
+                       zooms out."
+    )]
+    async fn pinch(&self, Parameters(params): Parameters<PinchParams>) -> ToolResult {
+        let center = ScreenPoint::new(params.x, params.y);
+        let duration = Duration::from_millis(params.duration_ms.unwrap_or(DEFAULT_PINCH_MS));
+        let gesture =
+            TouchGesture::pinch(center, params.from_distance, params.to_distance, duration);
+        match gesture {
+            Ok(gesture) => {
+                let done = format!(
+                    "Pinched at {center} from {} to {} pixels apart.",
+                    params.from_distance, params.to_distance
+                );
+                self.input(InputAction::Touch(gesture), done).await
+            }
+            Err(err) => failure(err),
+        }
     }
 
     #[tool(description = "Scroll with the mouse wheel at a point. dy > 0 scrolls down.")]
@@ -714,6 +767,9 @@ impl WayaiServer {
             "double_click" => run!(double_click),
             "drag" => run!(drag),
             "scroll" => run!(scroll),
+            "tap" => run!(tap),
+            "swipe" => run!(swipe),
+            "pinch" => run!(pinch),
             "move" => run!(move_pointer),
             "type_text" => run!(type_text),
             "key" => run!(key),

@@ -116,3 +116,18 @@ pub enum AnnotationError {
     #[error("the reply is empty; write a message for the user")]
     EmptyMessage,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TouchError {
+    #[error("a touch gesture needs at least one finger")]
+    NoFingers,
+    #[error("{count} fingers is too many; use at most {max}")]
+    TooManyFingers { count: usize, max: usize },
+    #[error("a {ms} ms gesture is too long; use at most {max_ms} ms")]
+    TooLong { ms: u128, max_ms: u128 },
+    #[error(
+        "a pinch {distance} pixels wide around x={x} would reach past the left edge; move \
+         the center right or pinch less"
+    )]
+    PinchOffScreen { x: u32, distance: u32 },
+}

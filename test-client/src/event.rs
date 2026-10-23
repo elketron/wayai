@@ -60,6 +60,20 @@ pub enum ClientEvent {
         dy_v120: i32,
     },
     KeyboardEnter,
+    /// A finger touched down; `id` tells fingers apart while they are down.
+    TouchDown {
+        id: i32,
+        x: f64,
+        y: f64,
+    },
+    TouchMotion {
+        id: i32,
+        x: f64,
+        y: f64,
+    },
+    TouchUp {
+        id: i32,
+    },
     Key {
         /// Linux `KEY_*` code of the physical key, as the client received it.
         raw_code: u32,

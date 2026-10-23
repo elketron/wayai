@@ -1,4 +1,4 @@
-use crate::{KeyCombo, ScreenPoint};
+use crate::{KeyCombo, ScreenPoint, TouchGesture};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseButton {
@@ -50,4 +50,6 @@ pub enum InputAction {
     TypeText {
         text: String,
     },
+    /// A touch gesture on the touchscreen: taps, swipes, pinches.
+    Touch(TouchGesture),
 }

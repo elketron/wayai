@@ -94,7 +94,11 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   virtual-keyboard/pointer protocols. Pointer actions glide to their target in paced
   motion steps (about 10 ms apart), because toolkits merge motion events that arrive
   together and some act on hover only after seeing the pointer move (Swing menus). The agent cursor is a render element drawn into the
-  framebuffer. The keyboard uses a fixed US layout; text outside it is typed on generated
+  framebuffer. Touch gestures (`TouchGesture`: 1-10 fingers on straight paths over a
+  duration) are played on the seat's `wl_touch`: all fingers down on the surfaces under
+  them, motion frames every 16 ms, all up; `tap`, `swipe` and `pinch` build them. The
+  Android emulator takes them as real multi-touch (swipes, taps and pinch-zoom work). The
+  keyboard uses a fixed US layout; text outside it is typed on generated
   keymaps that use only the layout's spare keycodes (toolkits such as Qt also act on raw
   keycodes, so reusing a real key's code would trigger that key).
 - **Windows:** xdg-shell and X11 (through Xwayland). Every toplevel is configured fullscreen
@@ -150,7 +154,7 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 `wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
 `resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`, `save_golden`,
 `assert_screen`, `list_goldens`, `start_recording`, `stop_recording`, `list_recordings`,
-`replay`.
+`replay`, `tap`, `swipe`, `pinch`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.
