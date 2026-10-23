@@ -50,6 +50,13 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   answers with `reply_annotation` (a message, `resolve`, or both; replying marks the batch
   read); the page polls `GET /view/annotations` and lists sent batches with their state and
   the agent's replies.
+- **Frame telemetry:** every commit that attaches a buffer with damage is a frame of the
+  app that owns the surface (by its Wayland socket; X11 windows by their window). Each app
+  keeps recent frames (`FrameLog`: 30 s, 4096 at most) with damaged pixel counts.
+  `frame_stats` reports fps, median interval, jank (late frames while drawing continuously;
+  gaps over 1 s are idle) and time to first frame. `wait_until_settled` polls `QuietFor`:
+  time since the visible app's last frame above a pixel threshold, or since another window
+  became visible; zero while a launched app has not shown its window.
 - **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are
   read back from it. `--renderer auto` (default) composites with GLES on the first hardware
   GPU that EGL lists (opened through EGL's device platform on its render node, no GBM) and
@@ -122,7 +129,7 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 `screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
 `type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
 `wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
-`resolution` or `background`.
+`resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

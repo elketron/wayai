@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 
 use anyhow::{Context, Result};
-use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
+use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
 use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::data_device_manager::data_source::{
@@ -37,6 +37,7 @@ use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
 use test_client::clipboard::{ClipboardTask, TEXT_MIMES};
 use test_client::event::{ClientEvent, emit};
+use test_client::options::{Animation, Options};
 use test_client::pattern;
 
 /// Linux `BTN_RIGHT`: a right click opens the popup.
@@ -59,6 +60,11 @@ pub struct TestClient {
     data_devices: DataDeviceManagerState,
     data_device: Option<DataDevice>,
     clipboard: ClipboardTask,
+    /// `--animate`: frames still to draw after the first, and the square's last position.
+    animation: Option<Animation>,
+    animated: u32,
+    square: Option<(i32, i32)>,
+    size: (u32, u32),
     /// The clipboard source while this client owns the clipboard.
     copied: Option<CopyPasteSource>,
     /// Opened on a right click, with a grab; at most one at a time.
@@ -69,11 +75,7 @@ pub struct TestClient {
 }
 
 impl TestClient {
-    pub fn new(
-        globals: &GlobalList,
-        qh: &QueueHandle<Self>,
-        clipboard: ClipboardTask,
-    ) -> Result<Self> {
+    pub fn new(globals: &GlobalList, qh: &QueueHandle<Self>, options: Options) -> Result<Self> {
         let compositor = CompositorState::bind(globals, qh).context("wl_compositor missing")?;
         let xdg_shell = XdgShell::bind(globals, qh).context("xdg_wm_base missing")?;
         let shm = Shm::bind(globals, qh).context("wl_shm missing")?;
@@ -110,7 +112,11 @@ impl TestClient {
             seat,
             data_devices,
             data_device,
-            clipboard,
+            clipboard: options.clipboard,
+            animation: options.animation,
+            animated: 0,
+            square: None,
+            size: (FALLBACK_SIDE, FALLBACK_SIDE),
             copied: None,
             popup: None,
             popup_focused: false,
@@ -217,7 +223,23 @@ impl TestClient {
         Ok(())
     }
 
-    fn draw(&mut self, width: u32, height: u32) -> Result<()> {
+    fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {
+        self.size = (width, height);
+        let (w, h) = (i32::try_from(width)?, i32::try_from(height)?);
+        self.commit_frame(qh, &[(0, 0, w, h)])?;
+        emit(&ClientEvent::Drew { width, height });
+        Ok(())
+    }
+
+    /// Draws the pattern (with the `--animate` square, if any), damages `damage` as
+    /// `(x, y, width, height)` rectangles, and asks for a frame callback while the animation
+    /// has frames left.
+    fn commit_frame(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        damage: &[(i32, i32, i32, i32)],
+    ) -> Result<()> {
+        let (width, height) = self.size;
         let w = i32::try_from(width).context("width too large")?;
         let h = i32::try_from(height).context("height too large")?;
         let stride = w.checked_mul(4).context("stride too large")?;
@@ -226,13 +248,63 @@ impl TestClient {
             .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
             .context("create shm buffer")?;
         pattern::fill_argb8888(canvas, width as usize, height as usize);
+        if let (Some((x, y)), Some(animation)) = (self.square, self.animation) {
+            fill_square(canvas, width as usize, (x, y), animation.side);
+        }
 
         let surface = self.window.wl_surface();
-        surface.damage_buffer(0, 0, w, h);
+        for &(x, y, w, h) in damage {
+            surface.damage_buffer(x, y, w, h);
+        }
         buffer.attach_to(surface).context("attach buffer")?;
+        if self
+            .animation
+            .is_some_and(|animation| self.animated < animation.frames)
+        {
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+        }
         self.window.commit();
-        emit(&ClientEvent::Drew { width, height });
         Ok(())
+    }
+
+    /// The next `--animate` frame: the square moves right, wrapping at the window's edge.
+    fn animate(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
+        let Some(animation) = self.animation else {
+            return Ok(());
+        };
+        if self.animated >= animation.frames {
+            return Ok(());
+        }
+        self.animated += 1;
+        let side = i32::try_from(animation.side)?;
+        let room = i32::try_from(self.size.0)?.saturating_sub(side).max(1);
+        let x = (i32::try_from(self.animated)? * 7) % room;
+        let previous = self.square.replace((x, 10));
+        let mut damage = vec![(x, 10, side, side)];
+        damage.extend(previous.map(|(px, py)| (px, py, side, side)));
+        self.commit_frame(qh, &damage)?;
+        if self.animated == animation.frames {
+            emit(&ClientEvent::AnimationDone {
+                frames: animation.frames,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Paints a black `side`-pixel square at `(x, y)` into an ARGB8888 canvas `width` wide.
+fn fill_square(canvas: &mut [u8], width: usize, (x, y): (i32, i32), side: u32) {
+    let (x, y, side) = (
+        x.unsigned_abs() as usize,
+        y.unsigned_abs() as usize,
+        side as usize,
+    );
+    let rows = canvas.chunks_exact_mut(width * 4).skip(y).take(side);
+    for row in rows {
+        let end = ((x + side) * 4).min(row.len());
+        for pixel in row[(x * 4).min(end)..end].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0, 0, 0, 255]);
+        }
     }
 }
 
@@ -285,7 +357,7 @@ impl WindowHandler for TestClient {
     fn configure(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &Window,
         configure: WindowConfigure,
         _: u32,
@@ -298,7 +370,7 @@ impl WindowHandler for TestClient {
             .new_size
             .1
             .map_or(FALLBACK_SIDE, std::num::NonZeroU32::get);
-        if let Err(err) = self.draw(width, height) {
+        if let Err(err) = self.draw(qh, width, height) {
             tracing::error!(?err, "failed to draw");
             self.exit = true;
         }
@@ -324,7 +396,12 @@ impl CompositorHandler for TestClient {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        if let Err(err) = self.animate(qh) {
+            tracing::error!(?err, "failed to animate");
+            self.exit = true;
+        }
+    }
 
     fn surface_enter(
         &mut self,

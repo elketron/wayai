@@ -17,13 +17,13 @@ use wayai_core::{
 
 use crate::image;
 use crate::params::{
-    AnnotationsParams, AppIdParams, ButtonParam, ClickParams, DragParams, KeyParams, LaunchParams,
-    LogsParams, PointParams, ReplyAnnotationParams, ScreenshotParams, ScrollParams, TypeTextParams,
-    WaitForChangeParams, WaitParams,
+    AnnotationsParams, AppIdParams, ButtonParam, ClickParams, DragParams, FrameStatsParams,
+    KeyParams, LaunchParams, LogsParams, PointParams, ReplyAnnotationParams, ScreenshotParams,
+    ScrollParams, TypeTextParams, WaitForChangeParams, WaitParams, WaitUntilSettledParams,
 };
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
-use crate::wait::{self, WaitOutcome};
+use crate::wait::{self, SettleOutcome, WaitOutcome};
 
 /// Default number of log lines per stream.
 const DEFAULT_LOG_LINES: usize = 200;
@@ -31,6 +31,9 @@ const DEFAULT_LOG_LINES: usize = 200;
 const MAX_WAIT_MS: u64 = 60_000;
 const DEFAULT_CHANGE_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_MIN_CHANGED_PIXELS: usize = 50;
+const DEFAULT_QUIET_MS: u64 = 300;
+const MAX_QUIET_MS: u64 = 10_000;
+const DEFAULT_SETTLE_TIMEOUT_MS: u64 = 10_000;
 
 const INSTRUCTIONS: &str = "\
 wayai is a Wayland compositor you operate. It shows exactly one app at a time, filling the \
@@ -42,7 +45,8 @@ output pixels, origin top-left.
 Typical loop: launch an app, take a screenshot, act with click/type_text/key, take another \
 screenshot to check the result. Launching another app puts it on top (or behind, with \
 background); switch_to brings an app back to the front. When an effect takes time (an app starting, a page \
-loading), use wait_for_change before the screenshot instead of guessing a delay. If an app crashes or misbehaves, read its logs. Launching \
+loading), use wait_until_settled (or wait_for_change) before the screenshot instead of \
+guessing a delay. If an app crashes or misbehaves, read its logs. Launching \
 another app puts it on top; when the top app exits, the one below is shown again.
 
 A person may watch in the viewer and draw annotations for you. When a tool result says \
@@ -263,6 +267,54 @@ impl WayaiServer {
     }
 
     #[tool(
+        description = "Wait until the screen stops changing: the visible app has drawn no \
+                       frame that changed more than a few pixels for quiet_ms. Use it after \
+                       an action that starts an animation, a page load or an app launch, \
+                       instead of a fixed wait. Cheap: it watches the app's frames, not \
+                       screenshots."
+    )]
+    async fn wait_until_settled(
+        &self,
+        Parameters(params): Parameters<WaitUntilSettledParams>,
+    ) -> ToolResult {
+        let quiet_ms = params.quiet_ms.unwrap_or(DEFAULT_QUIET_MS);
+        let timeout_ms = params.timeout_ms.unwrap_or(DEFAULT_SETTLE_TIMEOUT_MS);
+        if quiet_ms > MAX_QUIET_MS || timeout_ms > MAX_WAIT_MS {
+            return failure(format!(
+                "quiet_ms can be at most {MAX_QUIET_MS} and timeout_ms at most {MAX_WAIT_MS}"
+            ));
+        }
+        let min_pixels = params
+            .min_changed_pixels
+            .unwrap_or(DEFAULT_MIN_CHANGED_PIXELS as u64)
+            .max(1);
+        let quiet = Duration::from_millis(quiet_ms);
+        let timeout = Duration::from_millis(timeout_ms);
+        match wait::until_settled(self.sink.as_ref(), quiet, min_pixels, timeout).await {
+            Ok(SettleOutcome::Settled { waited }) => text(format!(
+                "Settled: nothing changed for {quiet_ms} ms (waited {} ms).",
+                waited.as_millis()
+            )),
+            Ok(SettleOutcome::TimedOut) => text(self.still_changing(timeout_ms).await),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(
+        description = "How an app has been drawing: frame rate and frames over the last few \
+                       seconds, jank (frames much later than usual) and the longest stall, \
+                       time from launch to first frame, and time since its last frame. \
+                       Defaults to the visible app."
+    )]
+    async fn frame_stats(&self, Parameters(params): Parameters<FrameStatsParams>) -> ToolResult {
+        let app = params.id.map(AppId::new);
+        match request(self.sink.as_ref(), |reply| Command::FrameStats(app, reply)).await {
+            Ok(stats) => json(&views::frame_stats_view(&stats)),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(
         description = "Wait until the screen changes compared to when this is called, e.g. \
                        after an action that takes effect later. Returns how long it took, \
                        or that nothing changed before the timeout."
@@ -351,6 +403,19 @@ impl WayaiServer {
             _ => format!("Marked batch #{id} resolved."),
         };
         text(format!("{done} The user sees it in the viewer."))
+    }
+
+    /// Why the screen did not settle, for the agent.
+    async fn still_changing(&self, timeout_ms: u64) -> String {
+        let stats = request(self.sink.as_ref(), |reply| Command::FrameStats(None, reply)).await;
+        let rate = match stats {
+            Ok(stats) => format!(" The visible app is drawing at {:.1} frames/s.", stats.fps),
+            Err(_) => String::new(),
+        };
+        format!(
+            "Still changing after {timeout_ms} ms.{rate} It may be animating; take a \
+             screenshot, or raise min_changed_pixels to ignore small animations."
+        )
     }
 
     async fn input(&self, action: InputAction, done: String) -> ToolResult {

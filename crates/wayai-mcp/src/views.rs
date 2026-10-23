@@ -1,9 +1,9 @@
 //! What the tools report back, shaped for an LLM reader.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use wayai_core::{AgentReply, Annotation, AppInfo, AppLogs, AppStatus, StoredBatch};
+use wayai_core::{AgentReply, Annotation, AppInfo, AppLogs, AppStatus, FrameStats, StoredBatch};
 
 #[derive(Debug, Serialize)]
 pub struct AppView {
@@ -64,6 +64,46 @@ pub fn logs_text(logs: &AppLogs, lines: usize) -> String {
         stdout = logs.stdout,
         stderr = logs.stderr,
     )
+}
+
+#[derive(Debug, Serialize)]
+pub struct FrameStatsView {
+    pub app: u32,
+    pub uptime_ms: u128,
+    /// From launch to the first frame; absent while the app has not drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_to_first_frame_ms: Option<u128>,
+    pub total_frames: u64,
+    /// The figures below cover the last `window_ms`.
+    pub window_ms: u128,
+    pub frames_in_window: usize,
+    /// Low for an app that is idle, which is normal.
+    pub fps: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub median_frame_interval_ms: Option<u128>,
+    /// Frames much later than usual while drawing continuously; pauses over 1 s are idle.
+    pub janky_frames: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longest_stall_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_frame_ms_ago: Option<u128>,
+}
+
+pub fn frame_stats_view(stats: &FrameStats) -> FrameStatsView {
+    let ms = |duration: Duration| duration.as_millis();
+    FrameStatsView {
+        app: stats.app.get(),
+        uptime_ms: ms(stats.uptime),
+        time_to_first_frame_ms: stats.time_to_first_frame.map(ms),
+        total_frames: stats.total_frames,
+        window_ms: ms(stats.window),
+        frames_in_window: stats.frames_in_window,
+        fps: (stats.fps * 10.0).round() / 10.0,
+        median_frame_interval_ms: stats.median_interval.map(ms),
+        janky_frames: stats.janky_frames,
+        longest_stall_ms: stats.longest_stall.map(ms),
+        last_frame_ms_ago: stats.since_last_frame.map(ms),
+    }
 }
 
 #[derive(Debug, Serialize)]

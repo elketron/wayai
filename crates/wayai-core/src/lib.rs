@@ -9,6 +9,7 @@ mod app_id;
 mod command;
 mod command_sink;
 mod error;
+mod frame_stats;
 mod input;
 mod key_combo;
 mod raster;
@@ -29,6 +30,7 @@ pub use command_sink::CommandSink;
 pub use error::{
     AnnotationError, CommandError, KeyComboError, ResolutionError, ScaleError, ScreenshotError,
 };
+pub use frame_stats::FrameStats;
 pub use input::{InputAction, Modifier, MouseButton};
 pub use key_combo::KeyCombo;
 pub use region::Region;

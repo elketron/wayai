@@ -3,8 +3,7 @@
 //! Draws the quadrant pattern from [`test_client::pattern`] at whatever size the compositor
 //! configures, so tests can assert on screenshot pixels.
 //!
-//! `--copy TEXT` puts TEXT on the clipboard once it has keyboard focus; `--paste` reads the
-//! clipboard once it is offered one. Both report on stdout.
+//! Options ([`test_client::options`]) make it use the clipboard or animate.
 
 mod client;
 
@@ -12,8 +11,8 @@ use anyhow::{Context, Result};
 use smithay_client_toolkit::reexports::client::Connection;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 
-use test_client::clipboard::task_from_args;
 use test_client::event::{ClientEvent, emit};
+use test_client::options;
 
 use crate::client::TestClient;
 
@@ -31,7 +30,7 @@ fn main() -> Result<()> {
             .map(|global| global.interface)
             .collect(),
     });
-    let mut client = TestClient::new(&globals, &queue.handle(), task_from_args()?)?;
+    let mut client = TestClient::new(&globals, &queue.handle(), options::from_args()?)?;
 
     while !client.should_exit() {
         queue.blocking_dispatch(&mut client)?;

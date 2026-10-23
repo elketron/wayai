@@ -50,7 +50,8 @@ Options:
 | `screenshot` | The screen, optionally scaled or cropped |
 | `click`, `double_click`, `drag`, `scroll`, `move` | Pointer input at screen pixels |
 | `type_text`, `key` | Keyboard input, including text outside the US layout |
-| `wait`, `wait_for_change` | Pause, or wait until the screen changes |
+| `wait`, `wait_for_change`, `wait_until_settled` | Pause, wait until the screen changes, or until it stops changing |
+| `frame_stats` | An app's frame rate, jank and time to first frame |
 | `annotations`, `reply_annotation` | Read what the person drew in the viewer, answer and resolve it |
 
 ## Layout

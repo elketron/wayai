@@ -11,7 +11,7 @@ use smithay::xwayland::XWaylandClientData;
 
 use crate::client_state::ClientState;
 use crate::state::State;
-use crate::window_stack;
+use crate::{frame_damage, telemetry, window_stack};
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -29,6 +29,7 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let damage = frame_damage::pending(surface);
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
         // A popup appears only once the compositor has configured it.
@@ -46,6 +47,7 @@ impl CompositorHandler for State {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
+        telemetry::record_commit(self, surface, &root, damage);
         let Some(window) = self.windows.find(&root) else {
             return;
         };

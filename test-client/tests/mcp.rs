@@ -106,6 +106,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         "click",
         "double_click",
         "drag",
+        "frame_stats",
         "key",
         "kill",
         "launch",
@@ -120,6 +121,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         "type_text",
         "wait",
         "wait_for_change",
+        "wait_until_settled",
     ];
     assert_eq!(tools, expected);
 

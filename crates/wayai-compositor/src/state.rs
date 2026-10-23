@@ -34,6 +34,7 @@ use crate::loop_data::LoopData;
 use crate::loop_wiring::LoopWiring;
 use crate::output_renderer::OutputRenderer;
 use crate::popup_grabs::PopupGrabs;
+use crate::telemetry;
 use crate::wayland_selections::WaylandSelections;
 use crate::window_stack::{self, WindowStack};
 use crate::x11_clients::X11Clients;
@@ -108,6 +109,10 @@ pub struct State {
     /// resolution, because apps such as the Android emulator size themselves to the screen
     /// at startup.
     pub arriving: Option<AppId>,
+    /// The window shown last, and since when; a different window showing up is a change of
+    /// the screen for `QuietFor`.
+    shown: Option<Window>,
+    pub visible_since: Instant,
     pub renderer: OutputRenderer,
     loop_signal: LoopSignal,
     started: Instant,
@@ -171,6 +176,8 @@ impl State {
             resolution,
             default_resolution: resolution,
             arriving: None,
+            shown: None,
+            visible_since: Instant::now(),
             renderer,
             loop_signal: wiring.signal,
             started: Instant::now(),
@@ -203,6 +210,12 @@ impl State {
             }
             Command::Kill(id, reply) => apps::commands::kill(self, id, reply),
             Command::Restart(id, reply) => apps::commands::restart(self, id, reply),
+            Command::FrameStats(app, reply) => {
+                let _ = reply.send(telemetry::frame_stats(self, app));
+            }
+            Command::QuietFor { min_pixels, reply } => {
+                let _ = reply.send(Ok(telemetry::quiet_for(self, min_pixels)));
+            }
         }
     }
 
@@ -222,6 +235,10 @@ impl State {
         let visible = self.windows.visible().cloned();
         if let Some(window) = &visible {
             self.space.map_element(window.clone(), (0, 0), true);
+        }
+        if visible != self.shown {
+            self.shown.clone_from(&visible);
+            self.visible_since = Instant::now();
         }
         for overlay in self.windows.overlays().to_vec() {
             let location = overlay.x11_surface().map(|x11| x11.geometry().loc);

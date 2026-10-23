@@ -133,6 +133,24 @@ pub struct WaitParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct FrameStatsParams {
+    /// App id; the visible app if left out.
+    pub id: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitUntilSettledParams {
+    /// How long the screen must stay still to count as settled, in milliseconds (default
+    /// 300, at most 10000).
+    pub quiet_ms: Option<u64>,
+    /// Pixels an app frame must change to count (default 50), so a blinking text cursor
+    /// does not keep the screen from settling.
+    pub min_changed_pixels: Option<u64>,
+    /// Give up after this many milliseconds (default 10000, at most 60000).
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct WaitForChangeParams {
     /// Give up after this many milliseconds (default 5000, at most 60000).
     pub timeout_ms: Option<u64>,

@@ -6,7 +6,7 @@ mod x11_client;
 mod x11_clipboard;
 
 use anyhow::Result;
-use test_client::clipboard::task_from_args;
+use test_client::options;
 
 use crate::x11_client::X11Client;
 
@@ -14,5 +14,5 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
-    X11Client::connect(task_from_args()?)?.run()
+    X11Client::connect(options::from_args()?.clipboard)?.run()
 }

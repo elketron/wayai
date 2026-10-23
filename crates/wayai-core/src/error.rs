@@ -81,6 +81,8 @@ pub enum CommandError {
     AppHasNoWindow(crate::AppId),
     #[error("{max} apps are already running; kill one before launching another")]
     TooManyApps { max: usize },
+    #[error("no app is visible; launch one, or pass an app id")]
+    NoVisibleApp,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

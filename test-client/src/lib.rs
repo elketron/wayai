@@ -2,4 +2,5 @@
 
 pub mod clipboard;
 pub mod event;
+pub mod options;
 pub mod pattern;

@@ -1,4 +1,8 @@
-use crate::{AppId, AppInfo, AppLogs, CommandError, InputAction, LaunchSpec, Screenshot};
+use std::time::Duration;
+
+use crate::{
+    AppId, AppInfo, AppLogs, CommandError, FrameStats, InputAction, LaunchSpec, Screenshot,
+};
 
 /// Where the compositor sends the result of a [`Command`].
 pub type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
@@ -28,4 +32,12 @@ pub enum Command {
     Kill(AppId, Reply<AppInfo>),
     /// Stop an app if it is running, then start it again with the same id and spec.
     Restart(AppId, Reply<AppInfo>),
+    /// How an app has been drawing: the given one, or the visible one if `None`.
+    FrameStats(Option<AppId>, Reply<FrameStats>),
+    /// How long the screen has gone without a change: no frame from the visible app that
+    /// damaged at least `min_pixels`, and no other app becoming visible.
+    QuietFor {
+        min_pixels: u64,
+        reply: Reply<Duration>,
+    },
 }

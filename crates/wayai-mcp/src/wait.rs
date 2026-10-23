@@ -7,6 +7,8 @@ use wayai_core::{Command, CommandSink, Region, Resolution, Screenshot, request};
 
 /// How often the screen is compared while waiting.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often the compositor is asked whether the screen settled.
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub enum WaitOutcome {
     Changed {
@@ -23,6 +25,39 @@ pub enum WaitOutcome {
     TimedOut {
         most: usize,
     },
+}
+
+pub enum SettleOutcome {
+    /// Nothing changed for the quiet period; `waited` is how long that took to happen.
+    Settled {
+        waited: Duration,
+    },
+    TimedOut,
+}
+
+/// Polls the compositor until the screen has been still for `quiet`: no app frame that
+/// changed at least `min_pixels`, and no other app shown.
+pub async fn until_settled(
+    sink: &dyn CommandSink,
+    quiet: Duration,
+    min_pixels: u64,
+    timeout: Duration,
+) -> Result<SettleOutcome, String> {
+    let started = Instant::now();
+    loop {
+        let still = request(sink, |reply| Command::QuietFor { min_pixels, reply })
+            .await
+            .map_err(|err| err.to_string())?;
+        if still >= quiet {
+            return Ok(SettleOutcome::Settled {
+                waited: started.elapsed(),
+            });
+        }
+        if started.elapsed() >= timeout {
+            return Ok(SettleOutcome::TimedOut);
+        }
+        sleep(SETTLE_POLL_INTERVAL.min(quiet.saturating_sub(still))).await;
+    }
 }
 
 /// Polls until at least `threshold` pixels (inside `region`, if given) differ from the screen

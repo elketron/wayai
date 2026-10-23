@@ -5,13 +5,17 @@ use smithay::reexports::calloop::LoopSignal;
 
 use crate::{CompositorError, CompositorHandle};
 
-/// A compositor running on its own thread.
+/// A compositor running on its own thread. Dropping it stops the compositor and waits for
+/// it, like [`RunningCompositor::shutdown`], so its renderer is torn down before the process
+/// can exit (a GPU driver torn down by `exit` while a compositor still uses it crashes).
 #[derive(Debug)]
 pub struct RunningCompositor {
-    handle: CompositorHandle,
+    /// `None` only while `join` or `shutdown` consume `self`.
+    handle: Option<CompositorHandle>,
     socket_name: OsString,
     signal: LoopSignal,
-    thread: JoinHandle<Result<(), CompositorError>>,
+    /// `None` once joined.
+    thread: Option<JoinHandle<Result<(), CompositorError>>>,
 }
 
 impl RunningCompositor {
@@ -22,16 +26,22 @@ impl RunningCompositor {
         thread: JoinHandle<Result<(), CompositorError>>,
     ) -> Self {
         Self {
-            handle,
+            handle: Some(handle),
             socket_name,
             signal,
-            thread,
+            thread: Some(thread),
         }
     }
 
+    /// The handle to send commands through.
+    ///
+    /// # Panics
+    /// Never: the handle is only taken while `join` or `shutdown` consume `self`.
     #[must_use]
     pub fn handle(&self) -> &CompositorHandle {
-        &self.handle
+        self.handle
+            .as_ref()
+            .expect("the handle is only taken by `join`, which consumes self")
     }
 
     /// Value for `WAYLAND_DISPLAY` in apps that should connect to this compositor.
@@ -45,9 +55,8 @@ impl RunningCompositor {
     ///
     /// # Errors
     /// Returns the error the event loop stopped with, or [`CompositorError::Panicked`].
-    pub fn join(self) -> Result<(), CompositorError> {
-        drop(self.handle);
-        self.thread.join().map_err(|_| CompositorError::Panicked)?
+    pub fn join(mut self) -> Result<(), CompositorError> {
+        self.wait()
     }
 
     /// Stops the compositor now, even if other handles remain, and waits for it. Running
@@ -55,9 +64,34 @@ impl RunningCompositor {
     ///
     /// # Errors
     /// Returns the error the event loop stopped with, or [`CompositorError::Panicked`].
-    pub fn shutdown(self) -> Result<(), CompositorError> {
+    pub fn shutdown(mut self) -> Result<(), CompositorError> {
+        self.stop();
+        self.wait()
+    }
+
+    fn stop(&self) {
         self.signal.stop();
         self.signal.wakeup();
-        self.join()
+    }
+
+    /// Drops our handle and joins the thread, once.
+    fn wait(&mut self) -> Result<(), CompositorError> {
+        self.handle = None;
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        thread.join().map_err(|_| CompositorError::Panicked)?
+    }
+}
+
+impl Drop for RunningCompositor {
+    fn drop(&mut self) {
+        if self.thread.is_none() {
+            return;
+        }
+        self.stop();
+        if let Err(err) = self.wait() {
+            tracing::warn!(%err, "compositor stopped with an error");
+        }
     }
 }

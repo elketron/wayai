@@ -1,10 +1,12 @@
 use std::ffi::{OsStr, OsString};
+use std::time::Instant;
 
 use smithay::reexports::calloop::RegistrationToken;
 use wayai_core::{AppId, AppLogs, AppStatus, LaunchSpec, Resolution};
 
 use super::exit_waiter::ExitWaiter;
 use super::log_buffer::LogBuffer;
+use crate::frame_log::FrameLog;
 
 /// One launched app. Kept after it exits, so its logs and exit code survive.
 #[derive(Debug)]
@@ -26,6 +28,8 @@ pub struct App {
     stdout: LogBuffer,
     stderr: LogBuffer,
     waiters: Vec<ExitWaiter>,
+    /// The frames this run committed.
+    frames: FrameLog,
 }
 
 impl App {
@@ -50,6 +54,7 @@ impl App {
             stdout: LogBuffer::default(),
             stderr: LogBuffer::default(),
             waiters: Vec::new(),
+            frames: FrameLog::new(Instant::now()),
         }
     }
 
@@ -135,8 +140,17 @@ impl App {
         std::mem::take(&mut self.waiters)
     }
 
-    /// Starts a new run with fresh logs.
+    pub fn frames(&self) -> &FrameLog {
+        &self.frames
+    }
+
+    pub fn frames_mut(&mut self) -> &mut FrameLog {
+        &mut self.frames
+    }
+
+    /// Starts a new run with fresh logs and frame telemetry.
     pub fn restarted(&mut self, pid: u32) {
+        self.frames = FrameLog::new(Instant::now());
         self.run += 1;
         self.pid = pid;
         self.status = AppStatus::Running;
