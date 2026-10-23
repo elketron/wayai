@@ -8,9 +8,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
+anyhow.workspace = true
 smithay-client-toolkit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+wayai-core.workspace = true
+wayai-compositor.workspace = true
 
 [lints]
 workspace = true

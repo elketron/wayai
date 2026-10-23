@@ -1,0 +1,8 @@
+//! Protocol handler trait impls for [`crate::state::State`], one protocol per file. Each file
+//! holds impls for `State` only.
+
+mod compositor;
+mod output;
+mod seat;
+mod shm;
+mod xdg_shell;

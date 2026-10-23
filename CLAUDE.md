@@ -61,8 +61,11 @@ through clicks and keystrokes, and read the output of a crash.
 ### Structure
 
 1. **A type with an `impl` block lives in its own file.** Any `impl` counts, inherent or trait
-   (`impl Display for AppId` counts). The type's trait impls live in that same file. Types
-   without any `impl` block (derives don't count) may share a file.
+   (`impl Display for AppId` counts). Types without any `impl` block (derives don't count)
+   may share a file, but never a file with a type that has one. A type's impls normally live
+   in its own file; the one exception is the compositor's `State`, whose protocol handler
+   trait impls are split into `wayai-compositor/src/handlers/<protocol>.rs`, each file holding
+   impls for `State` only.
 2. **Keep functions flat: at most 3 levels of nesting.** The function body is level 0. Every
    block adds a level, including closure bodies and match arms. Example:
    `for` (1) → `if` (2) → `match` arms (3) is the limit; a block-bodied arm with statements
@@ -81,11 +84,13 @@ through clicks and keystrokes, and read the output of a crash.
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass.
 - No `unwrap()` / `expect()` outside tests, except for a real invariant violation; the
   `expect` message then states why it cannot happen.
-- Errors: `thiserror` in library crates, `anyhow` only in the `wayai` binary.
+- Errors: `thiserror` for library errors, i.e. anything a caller might match on or that crosses
+  a crate API. `anyhow` is fine for transport-level and glue code (binary startup, HTTP
+  serving, process wiring) where errors are only reported, not handled.
 - Logging: `tracing` only, to stderr or a file. Never `println!`.
 - No `unsafe` except in isolated modules; every block gets a `// SAFETY:` comment.
 - MCP tool errors are written for an LLM reader: what went wrong and what to do next
   (e.g. "app 3 exited with code 101; call `logs` with id 3").
-- New behavior gets a test. End-to-end tests run the real compositor headless with
-  `test-client` and assert on screenshot pixels and the input events the client logged.
-  Don't mock smithay.
+- New behavior gets a test. End-to-end tests live in `test-client/tests/`: they start the real
+  compositor with `wayai_compositor::spawn`, launch the `test-client` binary against it, and
+  assert on screenshot pixels and the input events the client logged. Don't mock smithay.

@@ -15,6 +15,7 @@ wayai-mcp = { path = "crates/wayai-mcp" }
 
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
+oneshot = { version = "0.2.1", features = ["std", "async"] }
 rmcp = { version = "3.7.0", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
