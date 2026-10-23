@@ -8,8 +8,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ClientEvent {
+    /// The globals the compositor offers, by interface name. Reported once at startup.
+    Globals {
+        interfaces: Vec<String>,
+    },
     /// The test pattern was drawn at this size.
     Drew {
+        width: u32,
+        height: u32,
+    },
+    /// A popup in [`crate::pattern::POPUP`] color was drawn at this size.
+    PopupDrew {
         width: u32,
         height: u32,
     },

@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use smithay_client_toolkit::reexports::client::Connection;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 
+use test_client::event::{ClientEvent, emit};
+
 use crate::client::TestClient;
 
 fn main() -> Result<()> {
@@ -18,6 +20,13 @@ fn main() -> Result<()> {
 
     let conn = Connection::connect_to_env().context("connect to WAYLAND_DISPLAY")?;
     let (globals, mut queue) = registry_queue_init(&conn).context("read Wayland globals")?;
+    let interfaces = globals.contents().clone_list();
+    emit(&ClientEvent::Globals {
+        interfaces: interfaces
+            .into_iter()
+            .map(|global| global.interface)
+            .collect(),
+    });
     let mut client = TestClient::new(&globals, &queue.handle())?;
 
     while !client.should_exit() {

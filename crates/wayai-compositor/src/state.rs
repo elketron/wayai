@@ -13,8 +13,11 @@ use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER, Transform};
 use smithay::wayland::compositor::CompositorState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::selection::data_device::DataDeviceState;
+use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::ShmState;
+use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::X11Wm;
 use wayai_core::{AppId, Command, CommandError, Resolution};
@@ -43,6 +46,13 @@ pub struct State {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    #[expect(
+        dead_code,
+        reason = "kept alive so the wp_viewporter global stays registered"
+    )]
+    viewporter_state: ViewporterState,
     pub xwayland_shell_state: XWaylandShellState,
     /// The X11 window manager, once Xwayland is ready.
     pub xwm: Option<X11Wm>,
@@ -114,6 +124,9 @@ impl State {
             compositor_state: CompositorState::new::<Self>(display),
             xdg_shell_state: XdgShellState::new::<Self>(display),
             shm_state: ShmState::new::<Self>(display, []),
+            data_device_state: DataDeviceState::new::<Self>(display),
+            primary_selection_state: PrimarySelectionState::new::<Self>(display),
+            viewporter_state: ViewporterState::new::<Self>(display),
             xwayland_shell_state: XWaylandShellState::new::<Self>(display),
             xwm: None,
             x11_display: None,

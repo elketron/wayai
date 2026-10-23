@@ -6,6 +6,9 @@ use smithay_client_toolkit::reexports::client::protocol::{
     wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
 };
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
+use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::{
+    Anchor, Gravity,
+};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
@@ -13,16 +16,19 @@ use smithay_client_toolkit::seat::keyboard::{
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
-use smithay_client_toolkit::shell::xdg::XdgShell;
+use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
+use smithay_client_toolkit::shell::xdg::{XdgPositioner, XdgShell, XdgSurface};
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
 use test_client::event::{ClientEvent, emit};
 use test_client::pattern;
 
+/// Linux `BTN_RIGHT`: a right click opens the popup.
+const BTN_RIGHT: u32 = 0x111;
 /// Size used when the compositor leaves the choice to us.
 const FALLBACK_SIDE: u32 = 256;
 
@@ -34,7 +40,11 @@ pub struct TestClient {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     shm: Shm,
     pool: SlotPool,
+    compositor: CompositorState,
+    xdg_shell: XdgShell,
     window: Window,
+    /// Opened on a right click; at most one at a time.
+    popup: Option<Popup>,
     exit: bool,
 }
 
@@ -60,13 +70,65 @@ impl TestClient {
             keyboard: None,
             shm,
             pool,
+            compositor,
+            xdg_shell,
             window,
+            popup: None,
             exit: false,
         })
     }
 
     pub fn should_exit(&self) -> bool {
         self.exit
+    }
+
+    /// Opens the popup with its top-left corner at `(x, y)` in the window.
+    fn open_popup(&mut self, qh: &QueueHandle<Self>, x: f64, y: f64) -> Result<()> {
+        let (width, height) = pattern::POPUP_SIZE;
+        let positioner = XdgPositioner::new(&self.xdg_shell).context("create positioner")?;
+        positioner.set_size(i32::try_from(width)?, i32::try_from(height)?);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "pointer positions are small"
+        )]
+        positioner.set_anchor_rect(x as i32, y as i32, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        let popup = Popup::new(
+            self.window.xdg_surface(),
+            &positioner,
+            qh,
+            &self.compositor,
+            &self.xdg_shell,
+        )
+        .context("create popup")?;
+        // The initial commit without a buffer asks the compositor for a configure.
+        popup.wl_surface().commit();
+        self.popup = Some(popup);
+        Ok(())
+    }
+
+    fn draw_popup(&mut self) -> Result<()> {
+        let Some(popup) = &self.popup else {
+            return Ok(());
+        };
+        let (width, height) = pattern::POPUP_SIZE;
+        let (w, h) = (i32::try_from(width)?, i32::try_from(height)?);
+        let (buffer, canvas) = self
+            .pool
+            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+            .context("create popup buffer")?;
+        let [red, green, blue, alpha] = pattern::POPUP;
+        for pixel in canvas.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[blue, green, red, alpha]);
+        }
+        popup.wl_surface().damage_buffer(0, 0, w, h);
+        buffer
+            .attach_to(popup.wl_surface())
+            .context("attach popup buffer")?;
+        popup.wl_surface().commit();
+        emit(&ClientEvent::PopupDrew { width, height });
+        Ok(())
     }
 
     fn draw(&mut self, width: u32, height: u32) -> Result<()> {
@@ -255,12 +317,22 @@ impl PointerHandler for TestClient {
     fn pointer_frame(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
             report_pointer_event(event);
+            let PointerEventKind::Press {
+                button: BTN_RIGHT, ..
+            } = event.kind
+            else {
+                continue;
+            };
+            let (x, y) = event.position;
+            if let Err(err) = self.open_popup(qh, x, y) {
+                tracing::error!(?err, "failed to open popup");
+            }
         }
     }
 }
@@ -337,6 +409,18 @@ impl KeyboardHandler for TestClient {
             alt: modifiers.alt,
             logo: modifiers.logo,
         });
+    }
+}
+
+impl PopupHandler for TestClient {
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup, _: PopupConfigure) {
+        if let Err(err) = self.draw_popup() {
+            tracing::error!(?err, "failed to draw popup");
+        }
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup) {
+        self.popup = None;
     }
 }
 

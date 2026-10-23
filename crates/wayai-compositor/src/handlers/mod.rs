@@ -4,7 +4,9 @@
 mod compositor;
 mod output;
 mod seat;
+mod selection;
 mod shm;
+mod viewporter;
 mod xdg_shell;
 mod xwayland_shell;
 mod xwm;
