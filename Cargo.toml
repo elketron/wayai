@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "test-client"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+wayai-core = { path = "crates/wayai-core" }
+wayai-compositor = { path = "crates/wayai-compositor" }
+wayai-mcp = { path = "crates/wayai-mcp" }
+
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+rmcp = { version = "3.7.0", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+smithay = { version = "0.7.0", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend"] }
+smithay-client-toolkit = "0.21.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "net", "signal"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"

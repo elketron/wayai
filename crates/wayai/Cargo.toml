@@ -1,0 +1,20 @@
+[package]
+name = "wayai"
+description = "A Wayland compositor operated by an LLM over MCP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wayai-core.workspace = true
+wayai-compositor.workspace = true
+wayai-mcp.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

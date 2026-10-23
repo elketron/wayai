@@ -1,0 +1,19 @@
+[package]
+name = "wayai-mcp"
+description = "MCP server exposing wayai tools to the agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wayai-core.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

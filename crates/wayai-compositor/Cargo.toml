@@ -1,0 +1,16 @@
+[package]
+name = "wayai-compositor"
+description = "Headless smithay compositor: rendering, input injection, app stack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wayai-core.workspace = true
+smithay.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
