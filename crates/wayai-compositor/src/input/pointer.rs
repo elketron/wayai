@@ -166,6 +166,9 @@ fn motion(state: &mut State, location: Point<f64, Logical>) {
 }
 
 fn press(state: &mut State, button: MouseButton, button_state: ButtonState) {
+    if swallowed(state, button, button_state) {
+        return;
+    }
     let pointer = state.pointer.clone();
     let event = ButtonEvent {
         serial: SERIAL_COUNTER.next_serial(),
@@ -189,6 +192,30 @@ fn scroll(state: &mut State, dx: i32, dy: i32) {
     let pointer = state.pointer.clone();
     pointer.axis(state, frame);
     pointer.frame(state);
+}
+
+/// A press outside every grabbed popup dismisses them and, like its release, does not reach
+/// the app: clicking away from a menu only closes it.
+fn swallowed(state: &mut State, button: MouseButton, button_state: ButtonState) -> bool {
+    if button_state == ButtonState::Released {
+        let matched = state.swallowed_release == Some(button);
+        if matched {
+            state.swallowed_release = None;
+        }
+        return matched;
+    }
+    if state.popup_grabs.is_empty() {
+        return false;
+    }
+    let location = state.pointer.current_location();
+    let inside = surface_under(state, location)
+        .is_some_and(|(surface, _)| state.popup_grabs.holds(&surface));
+    if inside {
+        return false;
+    }
+    state.dismiss_popups();
+    state.swallowed_release = Some(button);
+    true
 }
 
 /// The surface under `location` and that surface's origin in compositor space.

@@ -1,5 +1,5 @@
 use smithay::delegate_xdg_shell;
-use smithay::desktop::{PopupKind, Window};
+use smithay::desktop::{PopupKind, Window, find_popup_root_surface};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::utils::Serial;
@@ -8,6 +8,7 @@ use smithay::wayland::shell::xdg::{
 };
 
 use smithay::reexports::wayland_server::Resource;
+use smithay::wayland::seat::WaylandFocus;
 
 use crate::client_state::ClientState;
 use crate::geometry;
@@ -65,7 +66,24 @@ impl XdgShellHandler for State {
         surface.send_repositioned(token);
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {}
+    /// A menu asks for the keyboard. Only popups of the visible window may grab; others are
+    /// closed right away, as the protocol allows.
+    fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, _serial: Serial) {
+        let root = find_popup_root_surface(&PopupKind::Xdg(surface.clone())).ok();
+        let visible = self.windows.visible().and_then(Window::wl_surface);
+        if root.is_none() || root.as_ref() != visible.as_deref() {
+            surface.send_popup_done();
+            return;
+        }
+        self.popup_grabs.push(surface);
+        self.focus_keyboard();
+    }
+
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        if self.popup_grabs.remove(surface.wl_surface()) {
+            self.focus_keyboard();
+        }
+    }
 
     // Windows stay fullscreen at the output size whatever the app asks for.
     fn maximize_request(&mut self, _surface: ToplevelSurface) {}

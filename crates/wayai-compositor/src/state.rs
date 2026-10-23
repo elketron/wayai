@@ -21,7 +21,7 @@ use smithay::wayland::shm::ShmState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::X11Wm;
-use wayai_core::{AppId, Command, CommandError, Resolution};
+use wayai_core::{AppId, Command, CommandError, MouseButton, Resolution};
 
 use crate::CompositorError;
 use crate::apps::App;
@@ -33,6 +33,7 @@ use crate::keyboard_focus::KeyboardFocus;
 use crate::loop_data::LoopData;
 use crate::loop_wiring::LoopWiring;
 use crate::output_renderer::OutputRenderer;
+use crate::popup_grabs::PopupGrabs;
 use crate::window_stack::{self, WindowStack};
 use crate::x11_clients::X11Clients;
 
@@ -91,6 +92,9 @@ pub struct State {
     pub cursor_visible: bool,
     pub space: Space<Window>,
     pub popups: PopupManager,
+    pub popup_grabs: PopupGrabs,
+    /// A button whose press dismissed grabbed popups; its release is not delivered either.
+    pub swallowed_release: Option<MouseButton>,
     pub windows: WindowStack,
     pub apps: AppRegistry,
     pub loop_handle: LoopHandle<'static, LoopData>,
@@ -155,6 +159,8 @@ impl State {
             cursor_visible: false,
             space,
             popups: PopupManager::default(),
+            popup_grabs: PopupGrabs::default(),
+            swallowed_release: None,
             windows: WindowStack::default(),
             apps: AppRegistry::default(),
             loop_handle: wiring.handle,
@@ -228,7 +234,10 @@ impl State {
         }
         self.sync_output_resolution();
 
-        let focus = visible.as_ref().and_then(keyboard_focus);
+        let toplevel = visible.as_ref().and_then(Window::wl_surface);
+        if !self.popup_grabs.belong_to(toplevel.as_deref()) {
+            close_popups(&mut self.popup_grabs);
+        }
         if let (Some(xwm), Some(x11)) = (
             self.xwm.as_mut(),
             visible.as_ref().and_then(Window::x11_surface),
@@ -238,8 +247,25 @@ impl State {
                 tracing::warn!(%err, "could not raise X11 window");
             }
         }
+        self.focus_keyboard();
+    }
+
+    /// Gives the agent keyboard to the innermost grabbed popup, else the visible window.
+    pub fn focus_keyboard(&mut self) {
+        let popup = self
+            .popup_grabs
+            .innermost()
+            .map(|popup| KeyboardFocus::Wayland(popup.wl_surface().clone()));
+        let focus = popup.or_else(|| self.windows.visible().and_then(keyboard_focus));
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+    }
+
+    /// Ends every popup grab, telling the popups to close, and gives the keyboard back to
+    /// the visible window.
+    pub fn dismiss_popups(&mut self) {
+        close_popups(&mut self.popup_grabs);
+        self.focus_keyboard();
     }
 
     /// The screen size for `app`'s windows: its own resolution, or the session's.
@@ -318,6 +344,12 @@ fn create_dmabuf_global(
     Ok(Some(
         dmabuf_state.create_global_with_default_feedback::<State>(display, &feedback),
     ))
+}
+
+fn close_popups(grabs: &mut PopupGrabs) {
+    for popup in grabs.take_all() {
+        popup.send_popup_done();
+    }
 }
 
 fn keyboard_focus(window: &Window) -> Option<KeyboardFocus> {

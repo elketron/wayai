@@ -22,6 +22,12 @@ pub enum ClientEvent {
         width: u32,
         height: u32,
     },
+    /// The popup got keyboard focus (it asked for a grab).
+    PopupFocused,
+    /// The popup went away: closed by the client on Escape, or dismissed by the compositor.
+    PopupClosed {
+        by_compositor: bool,
+    },
     PointerEnter {
         x: f64,
         y: f64,

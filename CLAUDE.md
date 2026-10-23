@@ -69,7 +69,9 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   keymaps that use only the layout's spare keycodes (toolkits such as Qt also act on raw
   keycodes, so reusing a real key's code would trigger that key).
 - **Windows:** xdg-shell and X11 (through Xwayland). Every toplevel is configured fullscreen
-  at the output size. Popups render as part of their parent's surface tree. Secondary toplevels
+  at the output size. Popups render as part of their parent's surface tree. A popup that asks for a grab gets the agent keyboard (so
+  Escape reaches menus); a click outside every grabbed popup dismisses them and is not
+  delivered to the app. Only popups of the visible window may grab. Secondary toplevels
   of an app are stacked; the topmost is shown. A client that ignores its configured size is
   drawn at (0,0) on black. A window joins the stack only after its first buffer, so the
   previous app stays visible until the new one has drawn.

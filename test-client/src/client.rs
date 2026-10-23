@@ -43,8 +43,11 @@ pub struct TestClient {
     compositor: CompositorState,
     xdg_shell: XdgShell,
     window: Window,
-    /// Opened on a right click; at most one at a time.
+    seat: Option<wl_seat::WlSeat>,
+    /// Opened on a right click, with a grab; at most one at a time.
     popup: Option<Popup>,
+    /// Whether the popup has keyboard focus, so Escape closes it like in real toolkits.
+    popup_focused: bool,
     exit: bool,
 }
 
@@ -73,7 +76,9 @@ impl TestClient {
             compositor,
             xdg_shell,
             window,
+            seat: None,
             popup: None,
+            popup_focused: false,
             exit: false,
         })
     }
@@ -82,8 +87,9 @@ impl TestClient {
         self.exit
     }
 
-    /// Opens the popup with its top-left corner at `(x, y)` in the window.
-    fn open_popup(&mut self, qh: &QueueHandle<Self>, x: f64, y: f64) -> Result<()> {
+    /// Opens the popup with its top-left corner at `(x, y)` in the window, grabbing input
+    /// with the serial of the click that opened it.
+    fn open_popup(&mut self, qh: &QueueHandle<Self>, x: f64, y: f64, serial: u32) -> Result<()> {
         let (width, height) = pattern::POPUP_SIZE;
         let positioner = XdgPositioner::new(&self.xdg_shell).context("create positioner")?;
         positioner.set_size(i32::try_from(width)?, i32::try_from(height)?);
@@ -102,6 +108,9 @@ impl TestClient {
             &self.xdg_shell,
         )
         .context("create popup")?;
+        if let Some(seat) = &self.seat {
+            popup.xdg_popup().grab(seat, serial);
+        }
         // The initial commit without a buffer asks the compositor for a configure.
         popup.wl_surface().commit();
         self.popup = Some(popup);
@@ -276,7 +285,9 @@ impl SeatHandler for TestClient {
         &mut self.seat_state
     }
 
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.seat.get_or_insert(seat);
+    }
 
     fn new_capability(
         &mut self,
@@ -285,6 +296,7 @@ impl SeatHandler for TestClient {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.seat.get_or_insert_with(|| seat.clone());
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
         }
@@ -324,13 +336,15 @@ impl PointerHandler for TestClient {
         for event in events {
             report_pointer_event(event);
             let PointerEventKind::Press {
-                button: BTN_RIGHT, ..
+                button: BTN_RIGHT,
+                serial,
+                ..
             } = event.kind
             else {
                 continue;
             };
             let (x, y) = event.position;
-            if let Err(err) = self.open_popup(qh, x, y) {
+            if let Err(err) = self.open_popup(qh, x, y, serial) {
                 tracing::error!(?err, "failed to open popup");
             }
         }
@@ -343,12 +357,21 @@ impl KeyboardHandler for TestClient {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
-        emit(&ClientEvent::KeyboardEnter);
+        let on_popup = self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.wl_surface() == surface);
+        self.popup_focused = on_popup;
+        emit(if on_popup {
+            &ClientEvent::PopupFocused
+        } else {
+            &ClientEvent::KeyboardEnter
+        });
     }
 
     fn leave(
@@ -370,6 +393,13 @@ impl KeyboardHandler for TestClient {
         event: KeyEvent,
     ) {
         emit(&key_event(&event, true));
+        if self.popup_focused && event.keysym == Keysym::Escape {
+            self.popup = None;
+            self.popup_focused = false;
+            emit(&ClientEvent::PopupClosed {
+                by_compositor: false,
+            });
+        }
     }
 
     fn repeat_key(
@@ -421,6 +451,10 @@ impl PopupHandler for TestClient {
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Popup) {
         self.popup = None;
+        self.popup_focused = false;
+        emit(&ClientEvent::PopupClosed {
+            by_compositor: true,
+        });
     }
 }
 

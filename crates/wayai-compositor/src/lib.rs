@@ -20,6 +20,7 @@ mod keyboard_focus;
 mod loop_data;
 mod loop_wiring;
 mod output_renderer;
+mod popup_grabs;
 mod running;
 mod spawn;
 mod state;
