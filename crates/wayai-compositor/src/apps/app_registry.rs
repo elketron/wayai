@@ -1,17 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use wayai_core::AppId;
 
 use super::app::App;
 
-/// Every app launched this session, by id. Ids are never reused.
+/// Every running app, plus the most recently exited ones so their logs and exit status can
+/// still be read. Ids are never reused.
 #[derive(Debug, Default)]
 pub struct AppRegistry {
     apps: BTreeMap<AppId, App>,
+    /// Exited apps still kept, oldest exit first.
+    exited: VecDeque<AppId>,
     last_id: u32,
 }
 
 impl AppRegistry {
+    /// How many exited apps are kept before the oldest is forgotten.
+    pub const KEPT_EXITED: usize = 16;
+
     pub fn allocate_id(&mut self) -> AppId {
         self.last_id += 1;
         AppId::new(self.last_id)
@@ -29,12 +35,29 @@ impl AppRegistry {
         self.apps.get_mut(&id)
     }
 
-    /// Oldest first.
-    pub fn iter(&self) -> impl Iterator<Item = &App> {
-        self.apps.values()
+    /// Running apps, oldest launch first.
+    pub fn running(&self) -> impl Iterator<Item = &App> {
+        self.apps.values().filter(|app| app.is_running())
     }
 
     pub fn running_count(&self) -> usize {
-        self.apps.values().filter(|app| app.is_running()).count()
+        self.running().count()
+    }
+
+    /// Notes that `id` exited. Returns the apps forgotten to stay within
+    /// [`Self::KEPT_EXITED`].
+    pub fn record_exit(&mut self, id: AppId) -> Vec<App> {
+        self.exited.retain(|&exited| exited != id);
+        self.exited.push_back(id);
+        let excess = self.exited.len().saturating_sub(Self::KEPT_EXITED);
+        self.exited
+            .drain(..excess)
+            .filter_map(|old| self.apps.remove(&old))
+            .collect()
+    }
+
+    /// Notes that `id` is running again.
+    pub fn record_restart(&mut self, id: AppId) {
+        self.exited.retain(|&exited| exited != id);
     }
 }

@@ -119,3 +119,31 @@ pub fn wait_for_app(
         thread::sleep(POLL_INTERVAL);
     }
 }
+
+/// Polls `logs` until app `id` has exited, or panics after a timeout.
+pub fn wait_for_exit(handle: &CompositorHandle, id: AppId) -> AppLogs {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let logs = logs(handle, id).expect("app is still known");
+        if logs.status != wayai_core::AppStatus::Running {
+            return logs;
+        }
+        assert!(Instant::now() < deadline, "app never exited: {logs:#?}");
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Polls `logs` until app `id` has been forgotten, returning the error that says so.
+pub fn wait_for_logs_gone(handle: &CompositorHandle, id: AppId) -> CommandError {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match logs(handle, id) {
+            Err(err) => return err,
+            Ok(logs) => assert!(
+                Instant::now() < deadline,
+                "app was never forgotten: {logs:#?}"
+            ),
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+}

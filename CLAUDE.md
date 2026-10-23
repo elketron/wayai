@@ -48,8 +48,8 @@ test-client/         small SCTK Wayland client that draws known patterns and log
 - **App stack:** `launch` stacks the new app on top; it never kills a running app. Each app
   gets its own Wayland socket (`<main socket>-app<id>`), which ties every client it or its
   children open to its `AppId`. Apps run in their own process group with `DISPLAY` removed.
-  stdout and stderr are kept per app (1 MiB each). Exited apps keep their entry (logs + exit
-  status). `kill` sends SIGTERM to the group, SIGKILL after 2s. `restart` keeps the `AppId`.
+  stdout and stderr are kept per app (1 MiB each). Exited apps leave `list_apps`, but their
+  logs and exit status stay readable by id for the 16 most recent exits. `kill` sends SIGTERM to the group, SIGKILL after 2s. `restart` keeps the `AppId`.
 
 ## Running
 

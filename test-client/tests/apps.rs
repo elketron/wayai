@@ -35,9 +35,8 @@ fn logs_and_exit_code_survive_a_crash() {
 
     let script = "echo starting; echo 'panicked at src/main.rs:3' >&2; exit 101";
     let app = support::launch(handle, support::shell(script)).unwrap();
-    support::wait_for_app(handle, app.id, |app| app.status != AppStatus::Running);
 
-    let logs = support::logs(handle, app.id).unwrap();
+    let logs = support::wait_for_exit(handle, app.id);
     assert_eq!(logs.status, exited(101));
     assert_eq!(logs.stdout, "starting\n");
     assert_eq!(logs.stderr, "panicked at src/main.rs:3\n");
@@ -53,9 +52,9 @@ fn launch_applies_args_env_and_cwd_and_hides_the_host_display() {
     spec.env.push(("GREETING".to_owned(), "hello".to_owned()));
     spec.cwd = Some("/".into());
     let app = support::launch(handle, spec).unwrap();
-    support::wait_for_app(handle, app.id, |app| app.status == exited(0));
 
-    let logs = support::logs(handle, app.id).unwrap();
+    let logs = support::wait_for_exit(handle, app.id);
+    assert_eq!(logs.status, exited(0));
     assert_eq!(logs.stdout, "arg hello / unset\n");
 }
 
@@ -122,13 +121,51 @@ fn restart_keeps_the_id_and_starts_fresh() {
 fn restart_of_an_exited_app_relaunches_it() {
     let compositor = support::compositor(64, 48);
     let handle = compositor.handle();
-    let app = support::launch(handle, support::shell("exit 3")).unwrap();
-    support::wait_for_app(handle, app.id, |app| app.status == exited(3));
+    let app = support::launch(handle, support::shell("echo once; exit 3")).unwrap();
+    support::wait_for_exit(handle, app.id);
 
     let restarted = support::restart(handle, app.id).unwrap();
 
     assert_eq!(restarted.id, app.id);
-    support::wait_for_app(handle, app.id, |app| app.status == exited(3));
+    let logs = support::wait_for_exit(handle, app.id);
+    assert_eq!(logs.status, exited(3));
+    assert_eq!(logs.stdout, "once\n", "a restart starts with fresh logs");
+}
+
+#[test]
+fn exited_apps_leave_the_list_but_keep_their_logs() {
+    let compositor = support::compositor(64, 48);
+    let handle = compositor.handle();
+    let crashed = support::launch(handle, support::shell("echo boom >&2; exit 1")).unwrap();
+    let running = support::launch(handle, support::shell("exec sleep 30")).unwrap();
+
+    let logs = support::wait_for_exit(handle, crashed.id);
+
+    assert_eq!(logs.stderr, "boom\n");
+    let listed: Vec<AppId> = support::list_apps(handle)
+        .iter()
+        .map(|app| app.id)
+        .collect();
+    assert_eq!(listed, [running.id]);
+    support::kill(handle, running.id).unwrap();
+}
+
+#[test]
+fn only_the_most_recent_exited_apps_are_kept() {
+    let compositor = support::compositor(64, 48);
+    let handle = compositor.handle();
+
+    // One more exit than wayai keeps (16), so the first app is forgotten.
+    let ids: Vec<AppId> = (0..17)
+        .map(|_| support::launch(handle, support::shell("true")).unwrap().id)
+        .collect();
+    for &id in &ids[1..] {
+        support::wait_for_exit(handle, id);
+    }
+    let first = support::wait_for_logs_gone(handle, ids[0]);
+
+    assert_eq!(first, CommandError::UnknownApp(ids[0]));
+    assert!(support::logs(handle, ids[1]).is_ok());
 }
 
 #[test]

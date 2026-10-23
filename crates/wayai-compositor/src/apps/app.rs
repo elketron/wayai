@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 
+use smithay::reexports::calloop::RegistrationToken;
 use wayai_core::{AppId, AppLogs, AppStatus, LaunchSpec};
 
 use super::exit_waiter::ExitWaiter;
@@ -12,6 +13,8 @@ pub struct App {
     spec: LaunchSpec,
     /// `WAYLAND_DISPLAY` for this app's socket.
     socket: OsString,
+    /// The socket's event source, removed when the app is forgotten.
+    socket_token: RegistrationToken,
     run: u32,
     pid: u32,
     status: AppStatus,
@@ -21,11 +24,18 @@ pub struct App {
 }
 
 impl App {
-    pub fn started(id: AppId, spec: LaunchSpec, socket: OsString, pid: u32) -> Self {
+    pub fn started(
+        id: AppId,
+        spec: LaunchSpec,
+        socket: OsString,
+        socket_token: RegistrationToken,
+        pid: u32,
+    ) -> Self {
         Self {
             id,
             spec,
             socket,
+            socket_token,
             run: 0,
             pid,
             status: AppStatus::Running,
@@ -45,6 +55,10 @@ impl App {
 
     pub fn socket(&self) -> &OsStr {
         &self.socket
+    }
+
+    pub fn socket_token(&self) -> RegistrationToken {
+        self.socket_token
     }
 
     pub fn run(&self) -> u32 {
@@ -126,14 +140,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_line_quotes_only_when_needed() {
-        let spec = LaunchSpec {
-            command: "sh".into(),
-            args: vec!["-c".into(), "echo 'hi' there".into()],
-            env: Vec::new(),
-            cwd: None,
-        };
-        let app = App::started(AppId::new(1), spec, "wayland-1-app1".into(), 42);
-        assert_eq!(app.command_line(), r"sh -c 'echo '\''hi'\'' there'");
+    fn quotes_only_when_needed() {
+        assert_eq!(quote("-c"), "-c");
+        assert_eq!(quote("echo 'hi' there"), r"'echo '\''hi'\'' there'");
+        assert_eq!(quote(""), "''");
     }
 }

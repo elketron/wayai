@@ -161,7 +161,10 @@ impl WayaiServer {
         app_result(info)
     }
 
-    #[tool(description = "All apps launched this session, running or exited, oldest first.")]
+    #[tool(
+        description = "Running apps, oldest first. Exited apps drop off this list, but their \
+                       logs and exit status stay readable by id (for the 16 most recent exits)."
+    )]
     async fn list_apps(&self) -> ToolResult {
         match request(self.sink.as_ref(), Command::ListApps).await {
             Ok(apps) => json(&apps.iter().map(views::app_view).collect::<Vec<_>>()),

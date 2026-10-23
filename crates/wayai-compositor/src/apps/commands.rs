@@ -43,14 +43,17 @@ pub fn launch(state: &mut State, spec: LaunchSpec) -> Result<AppInfo, CommandErr
         }
     };
     tracing::info!(%id, pid, command = %spec.command, "launched app");
-    state.apps.insert(App::started(id, spec, socket, pid));
+    state
+        .apps
+        .insert(App::started(id, spec, socket, token, pid));
     info(state, id)
 }
 
+/// Running apps only; exited apps stay reachable by id through `logs` and `restart`.
 pub fn list(state: &State) -> Vec<AppInfo> {
     state
         .apps
-        .iter()
+        .running()
         .filter_map(|app| info(state, app.id()).ok())
         .collect()
 }
@@ -83,13 +86,14 @@ pub fn on_process_event(state: &mut State, event: ProcessEvent) {
             tracing::info!(id = %event.app, ?status, "app exited");
             let waiters = app.exited(status);
             finish_waiters(state, event.app, waiters);
+            forget_if_exited(state, event.app);
         }
     }
 }
 
 /// Sends SIGTERM to every running app. Used when the compositor shuts down.
 pub fn terminate_all(state: &State) {
-    for app in state.apps.iter().filter(|app| app.is_running()) {
+    for app in state.apps.running() {
         process::signal(app.pid(), Signal::TERM);
     }
 }
@@ -154,8 +158,21 @@ fn respawn(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
         },
     )?;
     app.restarted(pid);
+    state.apps.record_restart(id);
     tracing::info!(%id, pid, "restarted app");
     info(state, id)
+}
+
+/// Keeps the exited app's logs readable, forgetting the oldest exited apps beyond the limit.
+/// A restart requested while it was stopping may already have revived it.
+fn forget_if_exited(state: &mut State, id: AppId) {
+    if state.apps.get(id).is_none_or(App::is_running) {
+        return;
+    }
+    for old in state.apps.record_exit(id) {
+        tracing::debug!(id = %old.id(), "forgetting exited app");
+        state.loop_handle.remove(old.socket_token());
+    }
 }
 
 fn reply_to(waiter: ExitWaiter, result: Result<AppInfo, CommandError>) {

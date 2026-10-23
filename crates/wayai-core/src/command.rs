@@ -13,7 +13,8 @@ pub enum Command {
     /// Start an app on top of the stack. Replies once the process is spawned, before it has
     /// necessarily drawn anything.
     Launch(LaunchSpec, Reply<AppInfo>),
-    /// Every app launched this session, running or exited, oldest first.
+    /// Running apps, oldest launch first. Exited apps are left out but stay reachable by id
+    /// for `Logs` and `Restart` until they are among the oldest exits.
     ListApps(Reply<Vec<AppInfo>>),
     /// The last `lines` lines of an app's stdout and stderr (everything kept if `None`).
     Logs {
