@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use serde::Serialize;
-use wayai_core::{Annotation, AnnotationBatch, AppInfo, AppLogs, AppStatus};
+use wayai_core::{AgentReply, Annotation, AppInfo, AppLogs, AppStatus, StoredBatch};
 
 #[derive(Debug, Serialize)]
 pub struct AppView {
@@ -76,6 +76,11 @@ pub struct BatchView {
     /// Size of the frame the user drew on; coordinates are pixels of that frame.
     pub frame: String,
     pub annotations: Vec<AnnotationView>,
+    /// You marked it done with `reply_annotation`.
+    pub resolved: bool,
+    /// What you already answered, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub your_replies: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,7 +112,8 @@ pub enum AnnotationView {
     },
 }
 
-pub fn batch_view(batch: &AnnotationBatch) -> BatchView {
+pub fn batch_view(stored: &StoredBatch) -> BatchView {
+    let batch = &stored.batch;
     let seconds_ago = SystemTime::now()
         .duration_since(batch.sent_at)
         .map_or(0, |age| age.as_secs());
@@ -117,6 +123,12 @@ pub fn batch_view(batch: &AnnotationBatch) -> BatchView {
         app: batch.app.map(wayai_core::AppId::get),
         frame: batch.frame.resolution().to_string(),
         annotations: batch.annotations.iter().map(annotation_view).collect(),
+        resolved: stored.resolved,
+        your_replies: stored
+            .replies
+            .iter()
+            .map(|reply: &AgentReply| reply.text.clone())
+            .collect(),
     }
 }
 

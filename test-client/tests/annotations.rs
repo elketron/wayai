@@ -67,6 +67,26 @@ async fn post_batch(address: std::net::SocketAddr, body: &Value) -> (String, Str
     (status, body)
 }
 
+/// What the viewer page polls: the sent batches with the agent's replies.
+async fn statuses(address: std::net::SocketAddr) -> Value {
+    let request =
+        format!("GET /view/annotations HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("the viewer accepts connections");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("the request is sent");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .await
+        .expect("the response is UTF-8");
+    let body = response.split("\r\n\r\n").nth(1).unwrap_or_default();
+    serde_json::from_str(body).expect("the viewer answers with JSON")
+}
+
 async fn call(client: &Client, tool: &'static str, args: Value) -> CallToolResult {
     let Value::Object(args) = args else {
         panic!("tool arguments must be a JSON object");
@@ -227,4 +247,68 @@ async fn a_batch_keeps_the_frame_it_was_drawn_on() {
 
     let _ = client.cancel().await;
     shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_replies_and_resolutions_reach_the_viewer() {
+    let compositor = support::compositor(64, 48);
+    let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
+    let shutdown = CancellationToken::new();
+    let address = serve(sink, &shutdown).await;
+    let transport = StreamableHttpClientTransport::from_uri(format!("http://{address}/mcp"));
+    let client = ClientConfig::default().serve(transport).await.unwrap();
+    let batch = json!({"frame": 0, "annotations": [
+        {"kind": "comment", "x": 10, "y": 10, "text": "make this bigger"}
+    ]});
+    post_batch(address, &batch).await;
+
+    let sent = statuses(address).await;
+    assert_eq!(sent[0]["comments"], json!(["make this bigger"]));
+    assert_eq!(sent[0]["read"], json!(false));
+
+    let replied = call(
+        &client,
+        "reply_annotation",
+        json!({"id": 1, "message": "Doubled the font size.", "resolve": true}),
+    )
+    .await;
+    assert!(
+        texts(&replied).contains("Replied to batch #1 and marked it resolved"),
+        "{}",
+        texts(&replied)
+    );
+
+    let answered = statuses(address).await;
+    assert_eq!(answered[0]["read"], json!(true));
+    assert_eq!(answered[0]["resolved"], json!(true));
+    assert_eq!(
+        answered[0]["replies"][0]["text"],
+        json!("Doubled the font size.")
+    );
+    // Replying counts as reading: no more notes about it.
+    let after = call(&client, "wait", json!({"ms": 1})).await;
+    assert!(!texts(&after).contains("annotation"), "{}", texts(&after));
+    let history = call(&client, "annotations", json!({"history": 1})).await;
+    assert!(
+        texts(&history).contains(r#""resolved": true"#),
+        "{}",
+        texts(&history)
+    );
+    assert!(texts(&history).contains("Doubled the font size."));
+
+    let unknown = call(
+        &client,
+        "reply_annotation",
+        json!({"id": 9, "resolve": true}),
+    )
+    .await;
+    assert_eq!(unknown.is_error, Some(true));
+    assert!(texts(&unknown).contains("batch 9 is not in the history"));
+
+    let _ = client.cancel().await;
+    shutdown.cancel();
+    tokio::task::spawn_blocking(move || compositor.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
 }

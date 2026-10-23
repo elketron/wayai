@@ -18,8 +18,8 @@ use wayai_core::{
 use crate::image;
 use crate::params::{
     AnnotationsParams, AppIdParams, ButtonParam, ClickParams, DragParams, KeyParams, LaunchParams,
-    LogsParams, PointParams, ScreenshotParams, ScrollParams, TypeTextParams, WaitForChangeParams,
-    WaitParams,
+    LogsParams, PointParams, ReplyAnnotationParams, ScreenshotParams, ScrollParams, TypeTextParams,
+    WaitForChangeParams, WaitParams,
 };
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
@@ -47,7 +47,8 @@ another app puts it on top; when the top app exits, the one below is shown again
 
 A person may watch in the viewer and draw annotations for you. When a tool result says \
 annotations are waiting, call `annotations` to read them; screenshots show unread markup in \
-red unless you pass annotations: false.
+red unless you pass annotations: false. Answer with `reply_annotation`: the person sees your \
+message in the viewer; resolve the batch once you have dealt with it.
 
 Your pointer and keyboard exist only inside wayai and never touch the host machine.";
 
@@ -316,9 +317,10 @@ impl WayaiServer {
             return text("No unread annotations.");
         }
         let mut content = Vec::new();
-        for batch in &batches {
-            let view = serde_json::to_string_pretty(&views::batch_view(batch))
+        for stored in &batches {
+            let view = serde_json::to_string_pretty(&views::batch_view(stored))
                 .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+            let batch = &stored.batch;
             let frame = batch.frame.annotated(&batch.annotations);
             let png = image::png_base64(&frame)
                 .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
@@ -326,6 +328,29 @@ impl WayaiServer {
             content.push(ContentBlock::image(png, "image/png"));
         }
         Ok(CallToolResult::success(content))
+    }
+
+    #[tool(
+        description = "Answer an annotation batch: a short message the user sees next to it in \
+                       the viewer, and/or resolve: true to mark it done. Use it to say what you \
+                       changed, or to ask when the annotation is unclear."
+    )]
+    async fn reply_annotation(
+        &self,
+        Parameters(params): Parameters<ReplyAnnotationParams>,
+    ) -> ToolResult {
+        let resolve = params.resolve.unwrap_or(false);
+        let replied = params.message.is_some();
+        let id = params.id;
+        if let Err(err) = self.annotations.reply(id, params.message, resolve) {
+            return failure(err);
+        }
+        let done = match (replied, resolve) {
+            (true, true) => format!("Replied to batch #{id} and marked it resolved."),
+            (true, false) => format!("Replied to batch #{id}."),
+            _ => format!("Marked batch #{id} resolved."),
+        };
+        text(format!("{done} The user sees it in the viewer."))
     }
 
     async fn input(&self, action: InputAction, done: String) -> ToolResult {

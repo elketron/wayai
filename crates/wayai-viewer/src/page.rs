@@ -1,6 +1,7 @@
 //! The viewer page: the live screen, plus a canvas for annotating it. Drawing freezes the
 //! picture on the frame being annotated until the batch is sent or cleared. The laser
-//! pointer is only for people watching; it is never sent.
+//! pointer is only for people watching; it is never sent. A side panel lists sent batches
+//! with the agent's replies and whether it has read and resolved them.
 
 pub const HTML: &str = r##"<!doctype html>
 <html lang="en">
@@ -25,7 +26,27 @@ pub const HTML: &str = r##"<!doctype html>
   button:disabled { opacity: .4; cursor: default; }
   #send { background: #1f3d24; border-color: #3a6; }
   main { flex: 1; min-height: 0; display: flex; align-items: center;
-    justify-content: center; padding: 12px; }
+    justify-content: center; padding: 12px; gap: 12px; }
+  #notes { align-self: stretch; width: 280px; flex: none; overflow-y: auto;
+    border-left: 1px solid var(--line); padding-left: 12px; }
+  #notes[hidden] { display: none; }
+  #notes h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+    color: #888; margin: 0 0 8px; }
+  .batch { border: 1px solid var(--line); border-radius: 8px; padding: 8px;
+    margin-bottom: 8px; background: #181818; }
+  .batch.resolved { opacity: .6; }
+  .batch .meta { display: flex; justify-content: space-between; gap: 6px; color: #999; }
+  .chip { font-size: 11px; border-radius: 999px; padding: 1px 7px; background: #2a2a2a; }
+  .chip.read { background: #24324a; color: #cfe0ff; }
+  .chip.resolved { background: #1f3d24; color: #c8f0cf; }
+  .comment { color: #ddd; margin: 6px 0 0; }
+  .reply { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: #22303a;
+    color: #e6f0f6; }
+  .reply::before { content: "Agent: "; color: #8fb7cf; }
+  @media (max-width: 800px) {
+    main { flex-direction: column; }
+    #notes { width: auto; border-left: 0; padding-left: 0; }
+  }
   #stage { position: relative; max-width: 100%; max-height: 100%; }
   #screen { display: block; max-width: 100%; max-height: calc(100vh - 80px);
     box-shadow: 0 0 0 1px var(--line); }
@@ -53,7 +74,9 @@ pub const HTML: &str = r##"<!doctype html>
 <main><div id="stage">
   <img id="screen" alt="wayai screen">
   <canvas id="overlay"></canvas>
-</div></main>
+</div>
+<aside id="notes" hidden aria-live="polite"><h2>Sent to the agent</h2><div id="batches"></div></aside>
+</main>
 <script>
 const screen = document.getElementById("screen");
 const overlay = document.getElementById("overlay");
@@ -266,6 +289,7 @@ sendButton.addEventListener("click", async () => {
     if (!response.ok) throw new Error(await response.text());
     const { id } = await response.json();
     marks = []; unfreeze(); changed();
+    refreshNotes();
     updateStatus(`sent batch #${id} to the agent`);
     setTimeout(() => updateStatus(), 2500);
   } catch (error) {
@@ -274,8 +298,66 @@ sendButton.addEventListener("click", async () => {
   }
 });
 
+// --- sent batches and the agent's replies ------------------------------------
+const notes = document.getElementById("notes");
+const batchList = document.getElementById("batches");
+let repliesSeen = null;  // reply count per batch id, to announce new ones
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function ago(seconds) {
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  return `${Math.floor(seconds / 3600)}h ago`;
+}
+
+function renderBatch(batch) {
+  const card = element("div", batch.resolved ? "batch resolved" : "batch");
+  const meta = element("div", "meta");
+  const marks = batch.marks === 1 ? "1 mark" : `${batch.marks} marks`;
+  meta.append(element("span", "", `#${batch.id} · ${marks} · ${ago(batch.seconds_ago)}`));
+  const state = batch.resolved ? "resolved" : batch.read ? "read" : "sent";
+  meta.append(element("span", `chip ${state}`, state));
+  card.append(meta);
+  for (const text of batch.comments) card.append(element("p", "comment", `“${text}”`));
+  for (const reply of batch.replies) card.append(element("p", "reply", reply.text));
+  return card;
+}
+
+function announceReplies(batches) {
+  const counts = new Map(batches.map((b) => [b.id, b.replies.length]));
+  if (repliesSeen) {
+    const fresh = batches.find((b) => b.replies.length > (repliesSeen.get(b.id) ?? 0));
+    if (fresh) {
+      updateStatus(`agent replied to #${fresh.id}`);
+      setTimeout(() => updateStatus(), 4000);
+    }
+  }
+  repliesSeen = counts;
+}
+
+async function refreshNotes() {
+  try {
+    const response = await fetch("/view/annotations");
+    if (!response.ok) return;
+    const batches = await response.json();
+    announceReplies(batches);
+    notes.hidden = batches.length === 0;
+    batchList.replaceChildren(...batches.slice().reverse().map(renderBatch));
+  } catch {
+    // Offline; the stream's reconnect logic reports that.
+  }
+}
+
 window.addEventListener("resize", redraw);
 connect();
+refreshNotes();
+setInterval(refreshNotes, 2000);
 </script>
 </body>
 </html>

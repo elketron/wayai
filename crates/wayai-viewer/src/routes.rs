@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use wayai_core::{AnnotationStore, Command, CommandSink, request};
 
 use crate::annotation_input::{self, BatchInput};
+use crate::annotation_status::{self, BatchStatusView};
 use crate::frame_feed::FrameFeed;
 use crate::viewer_state::ViewerState;
 use crate::{host_guard, page};
@@ -29,7 +30,7 @@ pub fn router(
     let router = Router::new()
         .route("/view", get(Html(page::HTML)))
         .route("/view/ws", get(stream))
-        .route("/view/annotations", post(annotate))
+        .route("/view/annotations", post(annotate).get(statuses))
         .with_state(state);
     if loopback_only {
         return router.layer(middleware::from_fn(host_guard::loopback_only));
@@ -58,6 +59,18 @@ async fn send_frames(mut socket: WebSocket, feed: FrameFeed) {
             return;
         }
     }
+}
+
+/// The batches the person sent, oldest first, with the agent's replies.
+async fn statuses(State(state): State<ViewerState>) -> Json<Vec<BatchStatusView>> {
+    Json(
+        state
+            .store
+            .statuses()
+            .into_iter()
+            .map(annotation_status::view)
+            .collect(),
+    )
 }
 
 /// Stores a batch from the page with the frame it was drawn on (or the current screen if

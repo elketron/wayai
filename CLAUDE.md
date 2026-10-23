@@ -46,7 +46,10 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   the frame they were drawn on and the app visible at send time. Every MCP tool result
   notes unread batches; the `annotations` tool returns them (JSON + the frame with markup
   drawn in) and marks them read; screenshots draw unread markup unless
-  `annotations: false`. Comment text is data only; screenshots show a ring marker.
+  `annotations: false`. Comment text is data only; screenshots show a ring marker. The agent
+  answers with `reply_annotation` (a message, `resolve`, or both; replying marks the batch
+  read); the page polls `GET /view/annotations` and lists sent batches with their state and
+  the agent's replies.
 - **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are
   read back from it. `--renderer auto` (default) composites with GLES on the first hardware
   GPU that EGL lists (opened through EGL's device platform on its render node, no GBM) and
@@ -118,8 +121,8 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 
 `screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
 `type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
-`wait_for_change`; from v2: `switch_to`, `annotations`, and `launch` with `resolution` or
-`background`.
+`wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
+`resolution` or `background`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

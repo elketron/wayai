@@ -2,8 +2,11 @@
 //! WebSocket at `/view/ws`. It shows exactly what agent screenshots show, agent cursor
 //! included. A person can draw annotations over it and send them to the agent with
 //! `POST /view/annotations`; they end up in a shared [`wayai_core::AnnotationStore`].
+//! `GET /view/annotations` lists what was sent, with the agent's replies, for the page's
+//! side panel.
 
 mod annotation_input;
+mod annotation_status;
 mod encode;
 mod frame;
 mod frame_feed;

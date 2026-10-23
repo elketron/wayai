@@ -26,7 +26,9 @@ pub use app::{AppInfo, AppLogs, AppStatus, LaunchSpec};
 pub use app_id::AppId;
 pub use command::{Command, Reply};
 pub use command_sink::CommandSink;
-pub use error::{CommandError, KeyComboError, ResolutionError, ScaleError, ScreenshotError};
+pub use error::{
+    AnnotationError, CommandError, KeyComboError, ResolutionError, ScaleError, ScreenshotError,
+};
 pub use input::{InputAction, Modifier, MouseButton};
 pub use key_combo::KeyCombo;
 pub use region::Region;
@@ -35,3 +37,4 @@ pub use resolution::Resolution;
 pub use scale::Scale;
 pub use screen_point::ScreenPoint;
 pub use screenshot::Screenshot;
+pub use stored_batch::{AgentReply, BatchStatus, StoredBatch};

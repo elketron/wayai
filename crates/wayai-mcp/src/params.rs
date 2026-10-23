@@ -144,6 +144,17 @@ pub struct WaitForChangeParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReplyAnnotationParams {
+    /// The batch id, as `annotations` reports it.
+    pub id: u32,
+    /// A short message the user sees next to their annotation in the viewer, e.g. what you
+    /// changed or a question.
+    pub message: Option<String>,
+    /// Mark the batch done once you have handled it.
+    pub resolve: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct AnnotationsParams {
     /// Return the last N batches, read or not, instead of only the unread ones.
     pub history: Option<usize>,

@@ -112,6 +112,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         "list_apps",
         "logs",
         "move",
+        "reply_annotation",
         "restart",
         "screenshot",
         "scroll",

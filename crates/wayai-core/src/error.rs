@@ -82,3 +82,17 @@ pub enum CommandError {
     #[error("{max} apps are already running; kill one before launching another")]
     TooManyApps { max: usize },
 }
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum AnnotationError {
+    #[error(
+        "annotation batch {0} is not in the history (the last {max} are kept); call \
+         `annotations` with history to see the ids",
+        max = crate::AnnotationStore::HISTORY
+    )]
+    UnknownBatch(u32),
+    #[error("give a message, resolve: true, or both")]
+    NothingToDo,
+    #[error("the reply is empty; write a message for the user")]
+    EmptyMessage,
+}
