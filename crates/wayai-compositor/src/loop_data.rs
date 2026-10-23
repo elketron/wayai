@@ -1,6 +1,9 @@
+use std::os::fd::OwnedFd;
+
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
+use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XwmHandler};
@@ -15,7 +18,8 @@ pub struct LoopData {
 }
 
 // The X11 window manager runs as an event source, so it calls back into the loop's data.
-// Everything is forwarded to `State`, which holds the real handlers.
+// Everything is forwarded to `State`, which holds the real handlers, including the methods
+// with default bodies: a missing forward silently gets smithay's default.
 
 impl XwmHandler for LoopData {
     fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm {
@@ -76,6 +80,28 @@ impl XwmHandler for LoopData {
 
     fn move_request(&mut self, xwm: XwmId, window: X11Surface, button: u32) {
         self.state.move_request(xwm, window, button);
+    }
+
+    fn allow_selection_access(&mut self, xwm: XwmId, selection: SelectionTarget) -> bool {
+        self.state.allow_selection_access(xwm, selection)
+    }
+
+    fn send_selection(
+        &mut self,
+        xwm: XwmId,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
+        self.state.send_selection(xwm, selection, mime_type, fd);
+    }
+
+    fn new_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        self.state.new_selection(xwm, selection, mime_types);
+    }
+
+    fn cleared_selection(&mut self, xwm: XwmId, selection: SelectionTarget) {
+        self.state.cleared_selection(xwm, selection);
     }
 }
 

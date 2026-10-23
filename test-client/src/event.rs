@@ -28,6 +28,12 @@ pub enum ClientEvent {
     PopupClosed {
         by_compositor: bool,
     },
+    /// The client put text on the clipboard (`--copy`).
+    Copied,
+    /// The client read text from the clipboard (`--paste`).
+    Pasted {
+        text: String,
+    },
     PointerEnter {
         x: f64,
         y: f64,

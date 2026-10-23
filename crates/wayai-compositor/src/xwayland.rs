@@ -53,8 +53,14 @@ pub fn start(state: &mut State, display: &DisplayHandle) {
 
 fn start_wm(state: &mut State, x11_socket: UnixStream, client: Client) {
     match X11Wm::start_wm(state.loop_handle.clone(), x11_socket, client) {
-        Ok(wm) => {
+        Ok(mut wm) => {
             tracing::info!("X11 window manager ready");
+            // Selections Wayland apps set while Xwayland was starting.
+            for (target, mime_types) in state.wayland_selections.owned() {
+                if let Err(err) = wm.new_selection(target, Some(mime_types.clone())) {
+                    tracing::warn!(%err, ?target, "could not pass a selection to X11 apps");
+                }
+            }
             state.xwm = Some(wm);
         }
         Err(err) => {

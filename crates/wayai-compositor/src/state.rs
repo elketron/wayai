@@ -34,6 +34,7 @@ use crate::loop_data::LoopData;
 use crate::loop_wiring::LoopWiring;
 use crate::output_renderer::OutputRenderer;
 use crate::popup_grabs::PopupGrabs;
+use crate::wayland_selections::WaylandSelections;
 use crate::window_stack::{self, WindowStack};
 use crate::x11_clients::X11Clients;
 
@@ -77,11 +78,7 @@ pub struct State {
     output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Self>,
     /// The agent's seat. Its input is injected by the compositor, never read from hardware.
-    #[expect(
-        dead_code,
-        reason = "kept alive so the wl_seat global stays registered"
-    )]
-    seat: Seat<Self>,
+    pub seat: Seat<Self>,
     pub pointer: PointerHandle<Self>,
     pub keyboard: KeyboardHandle<Self>,
     pub keys: KeyLookup,
@@ -93,6 +90,7 @@ pub struct State {
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub popup_grabs: PopupGrabs,
+    pub wayland_selections: WaylandSelections,
     /// A button whose press dismissed grabbed popups; its release is not delivered either.
     pub swallowed_release: Option<MouseButton>,
     pub windows: WindowStack,
@@ -101,6 +99,7 @@ pub struct State {
     pub process_events: Sender<ProcessEvent>,
     pub socket_name: OsString,
     pub output: Output,
+    pub display_handle: DisplayHandle,
     /// The output's current size: the visible app's resolution.
     pub resolution: Resolution,
     /// The session's resolution, for apps launched without one.
@@ -160,6 +159,7 @@ impl State {
             space,
             popups: PopupManager::default(),
             popup_grabs: PopupGrabs::default(),
+            wayland_selections: WaylandSelections::default(),
             swallowed_release: None,
             windows: WindowStack::default(),
             apps: AppRegistry::default(),
@@ -167,6 +167,7 @@ impl State {
             process_events: wiring.process_events,
             socket_name: wiring.socket_name,
             output,
+            display_handle: display.clone(),
             resolution,
             default_resolution: resolution,
             arriving: None,

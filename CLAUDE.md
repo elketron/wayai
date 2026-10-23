@@ -84,6 +84,12 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   keycodes, because Xwayland does not reliably pass Wayland keymap changes on to X11 apps.
   Keymaps are only switched back when needed, since X11 apps fetch the new mapping after
   the fact.
+- **Clipboard:** clipboard and primary selection are shared by all apps. The keyboard focus
+  owner gets the Wayland offers; the X11 window manager bridges both selections both ways
+  (any X11 client may access them, so `xclip`-style tools work). Selections Wayland apps set
+  before Xwayland is ready are handed to the window manager when it starts. smithay offers
+  the selection only on focus changes, so a client must create its data device before its
+  window maps (toolkits do).
 - **App stack:** `launch` stacks the new app on top (with `background`, its windows go to
   the bottom until `switch_to`); it never kills a running app. `switch_to` moves all of an
   app's windows to the top in their order. Each app

@@ -1,7 +1,18 @@
+use std::io::{Read, Write};
+
 use anyhow::{Context, Result};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
+use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
+use smithay_client_toolkit::data_device_manager::data_source::{
+    CopyPasteSource, DataSourceHandler,
+};
+use smithay_client_toolkit::data_device_manager::{DataDeviceManagerState, WritePipe};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::client::globals::GlobalList;
+use smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice;
+use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
+use smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource;
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
 };
@@ -24,6 +35,7 @@ use smithay_client_toolkit::shell::xdg::{XdgPositioner, XdgShell, XdgSurface};
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
+use test_client::clipboard::{ClipboardTask, TEXT_MIMES};
 use test_client::event::{ClientEvent, emit};
 use test_client::pattern;
 
@@ -44,6 +56,11 @@ pub struct TestClient {
     xdg_shell: XdgShell,
     window: Window,
     seat: Option<wl_seat::WlSeat>,
+    data_devices: DataDeviceManagerState,
+    data_device: Option<DataDevice>,
+    clipboard: ClipboardTask,
+    /// The clipboard source while this client owns the clipboard.
+    copied: Option<CopyPasteSource>,
     /// Opened on a right click, with a grab; at most one at a time.
     popup: Option<Popup>,
     /// Whether the popup has keyboard focus, so Escape closes it like in real toolkits.
@@ -52,11 +69,25 @@ pub struct TestClient {
 }
 
 impl TestClient {
-    pub fn new(globals: &GlobalList, qh: &QueueHandle<Self>) -> Result<Self> {
+    pub fn new(
+        globals: &GlobalList,
+        qh: &QueueHandle<Self>,
+        clipboard: ClipboardTask,
+    ) -> Result<Self> {
         let compositor = CompositorState::bind(globals, qh).context("wl_compositor missing")?;
         let xdg_shell = XdgShell::bind(globals, qh).context("xdg_wm_base missing")?;
         let shm = Shm::bind(globals, qh).context("wl_shm missing")?;
         let pool = SlotPool::new(256 * 256 * 4, &shm).context("create shm pool")?;
+        let data_devices =
+            DataDeviceManagerState::bind(globals, qh).context("wl_data_device_manager missing")?;
+
+        // Like real toolkits, set up the clipboard before the window maps: a data device
+        // created after the client got focus only sees the next clipboard change.
+        let seat_state = SeatState::new(globals, qh);
+        let seat = seat_state.seats().next();
+        let data_device = seat
+            .as_ref()
+            .map(|seat| data_devices.get_data_device(qh, seat));
 
         let surface = compositor.create_surface(qh);
         let window = xdg_shell.create_window(surface, WindowDecorations::ServerDefault, qh);
@@ -68,7 +99,7 @@ impl TestClient {
         Ok(Self {
             registry_state: RegistryState::new(globals),
             output_state: OutputState::new(globals, qh),
-            seat_state: SeatState::new(globals, qh),
+            seat_state,
             pointer: None,
             keyboard: None,
             shm,
@@ -76,7 +107,11 @@ impl TestClient {
             compositor,
             xdg_shell,
             window,
-            seat: None,
+            seat,
+            data_devices,
+            data_device,
+            clipboard,
+            copied: None,
             popup: None,
             popup_focused: false,
             exit: false,
@@ -114,6 +149,48 @@ impl TestClient {
         // The initial commit without a buffer asks the compositor for a configure.
         popup.wl_surface().commit();
         self.popup = Some(popup);
+        Ok(())
+    }
+
+    /// Copies the `--copy` text, with the serial of the keyboard focus that allows it.
+    fn copy_if_asked(&mut self, qh: &QueueHandle<Self>, serial: u32) {
+        let (ClipboardTask::Copy(_), Some(device)) = (&self.clipboard, &self.data_device) else {
+            return;
+        };
+        let source = self.data_devices.create_copy_paste_source(qh, TEXT_MIMES);
+        source.set_selection(device, serial);
+        self.copied = Some(source);
+        emit(&ClientEvent::Copied);
+    }
+
+    /// Reads the offered clipboard for `--paste`, once.
+    fn paste_if_asked(&mut self, conn: &Connection) -> Result<()> {
+        let ClipboardTask::Paste = self.clipboard else {
+            return Ok(());
+        };
+        let Some(offer) = self
+            .data_device
+            .as_ref()
+            .and_then(|device| device.data().selection_offer())
+        else {
+            return Ok(());
+        };
+        let mime = offer
+            .with_mime_types(|offered| {
+                TEXT_MIMES
+                    .into_iter()
+                    .find(|mime| offered.iter().any(|offered| offered == mime))
+            })
+            .context("the clipboard has no text")?;
+        let mut pipe = offer
+            .receive(mime.to_owned())
+            .context("receive the clipboard")?;
+        conn.flush().context("send the receive request")?;
+        let mut text = String::new();
+        pipe.read_to_string(&mut text)
+            .context("read the clipboard")?;
+        self.clipboard = ClipboardTask::None;
+        emit(&ClientEvent::Pasted { text });
         Ok(())
     }
 
@@ -297,6 +374,9 @@ impl SeatHandler for TestClient {
         capability: Capability,
     ) {
         self.seat.get_or_insert_with(|| seat.clone());
+        if self.data_device.is_none() {
+            self.data_device = Some(self.data_devices.get_data_device(qh, &seat));
+        }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
         }
@@ -355,13 +435,16 @@ impl KeyboardHandler for TestClient {
     fn enter(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
-        _: u32,
+        serial: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        if self.copied.is_none() {
+            self.copy_if_asked(qh, serial);
+        }
         let on_popup = self
             .popup
             .as_ref()
@@ -456,6 +539,91 @@ impl PopupHandler for TestClient {
             by_compositor: true,
         });
     }
+}
+
+impl DataDeviceHandler for TestClient {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &wl_surface::WlSurface,
+    ) {
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+
+    fn selection(&mut self, conn: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if let Err(err) = self.paste_if_asked(conn) {
+            emit(&ClientEvent::Error {
+                message: format!("{err:#}"),
+            });
+        }
+    }
+
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataOfferHandler for TestClient {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
+impl DataSourceHandler for TestClient {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    /// Someone pastes what this client copied.
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: String,
+        mut fd: WritePipe,
+    ) {
+        let ClipboardTask::Copy(text) = &self.clipboard else {
+            return;
+        };
+        if let Err(err) = fd.write_all(text.as_bytes()) {
+            tracing::error!(%err, "failed to send the clipboard");
+        }
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+        self.copied = None;
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 }
 
 impl ShmHandler for TestClient {

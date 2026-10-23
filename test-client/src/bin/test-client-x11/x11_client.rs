@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use smithay_client_toolkit::seat::keyboard::Keysym;
+use test_client::clipboard::ClipboardTask;
 use test_client::event::{ClientEvent, emit};
 use test_client::pattern;
 use x11rb::connection::Connection;
@@ -12,6 +13,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use crate::keymap::Keymap;
+use crate::x11_clipboard::X11Clipboard;
 
 const TITLE: &[u8] = b"wayai test-client-x11";
 /// Linux `BTN_*` codes for X11 buttons 1 (left), 2 (middle) and 3 (right).
@@ -26,10 +28,13 @@ pub struct X11Client {
     width: u16,
     height: u16,
     keymap: Keymap,
+    clipboard: X11Clipboard,
+    /// Whether the clipboard task has started; it waits for the first draw.
+    clipboard_started: bool,
 }
 
 impl X11Client {
-    pub fn connect() -> Result<Self> {
+    pub fn connect(clipboard: ClipboardTask) -> Result<Self> {
         let (connection, screen) = x11rb::connect(None).context("connect to DISPLAY")?;
         let screen = connection.setup().roots[screen].clone();
         let window = connection.generate_id()?;
@@ -70,6 +75,7 @@ impl X11Client {
         connection.map_window(window)?;
         connection.flush()?;
         let keymap = Keymap::fetch(&connection)?;
+        let clipboard = X11Clipboard::new(&connection, clipboard)?;
         Ok(Self {
             connection,
             window,
@@ -77,6 +83,8 @@ impl X11Client {
             width: 256,
             height: 256,
             keymap,
+            clipboard,
+            clipboard_started: false,
         })
     }
 
@@ -84,6 +92,11 @@ impl X11Client {
         loop {
             let event = self.connection.wait_for_event()?;
             self.handle(&event)?;
+            if let Err(err) = self.clipboard_step(&event) {
+                emit(&ClientEvent::Error {
+                    message: format!("{err:#}"),
+                });
+            }
         }
     }
 
@@ -114,6 +127,25 @@ impl X11Client {
             other => tracing::debug!(?other, "unhandled event"),
         }
         Ok(())
+    }
+
+    /// Runs the clipboard task: started after the first draw, then driven by selection
+    /// events.
+    fn clipboard_step(&mut self, event: &Event) -> Result<()> {
+        match event {
+            Event::Expose(_) if !self.clipboard_started => {
+                self.clipboard_started = true;
+                self.clipboard.start(&self.connection, self.window)
+            }
+            Event::SelectionRequest(request) => {
+                self.clipboard.on_request(&self.connection, request)
+            }
+            Event::SelectionNotify(notify) => {
+                self.clipboard
+                    .on_notify(&self.connection, self.window, notify)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Fills the window with the quadrant pattern, split at exactly half its size.

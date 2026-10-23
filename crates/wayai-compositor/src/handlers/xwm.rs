@@ -1,5 +1,16 @@
+use std::os::fd::OwnedFd;
+
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Rectangle};
+use smithay::wayland::selection::SelectionTarget;
+use smithay::wayland::selection::data_device::{
+    clear_data_device_selection, current_data_device_selection_userdata,
+    request_data_device_client_selection, set_data_device_selection,
+};
+use smithay::wayland::selection::primary_selection::{
+    clear_primary_selection, current_primary_selection_userdata, request_primary_client_selection,
+    set_primary_selection,
+};
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XwmHandler};
 
@@ -104,4 +115,61 @@ impl XwmHandler for State {
     fn resize_request(&mut self, _: XwmId, _: X11Surface, _: u32, _: ResizeEdge) {}
 
     fn move_request(&mut self, _: XwmId, _: X11Surface, _: u32) {}
+
+    /// Every X11 app may read and set the clipboard, whether or not it has focus, so
+    /// command-line tools such as `xclip` work.
+    fn allow_selection_access(&mut self, _: XwmId, _: SelectionTarget) -> bool {
+        true
+    }
+
+    /// An X11 app pastes a selection a Wayland app owns.
+    fn send_selection(
+        &mut self,
+        _: XwmId,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
+        let result = match target {
+            SelectionTarget::Clipboard => {
+                request_data_device_client_selection(&self.seat, mime_type, fd)
+                    .map_err(|err| err.to_string())
+            }
+            SelectionTarget::Primary => request_primary_client_selection(&self.seat, mime_type, fd)
+                .map_err(|err| err.to_string()),
+        };
+        if let Err(err) = result {
+            tracing::warn!(%err, ?target, "could not read a selection for an X11 app");
+        }
+    }
+
+    /// An X11 app set a selection: Wayland apps see it too, served by the window manager.
+    fn new_selection(&mut self, _: XwmId, target: SelectionTarget, mime_types: Vec<String>) {
+        self.wayland_selections.set(target, None);
+        let display = &self.display_handle;
+        match target {
+            SelectionTarget::Clipboard => {
+                set_data_device_selection(display, &self.seat, mime_types, ());
+            }
+            SelectionTarget::Primary => set_primary_selection(display, &self.seat, mime_types, ()),
+        }
+    }
+
+    /// The X11 owner of a selection gave it up. Cleared only if Wayland apps still see the
+    /// X11 selection, not one a Wayland app set since.
+    fn cleared_selection(&mut self, _: XwmId, target: SelectionTarget) {
+        let display = &self.display_handle;
+        match target {
+            SelectionTarget::Clipboard => {
+                if current_data_device_selection_userdata(&self.seat).is_some() {
+                    clear_data_device_selection(display, &self.seat);
+                }
+            }
+            SelectionTarget::Primary => {
+                if current_primary_selection_userdata(&self.seat).is_some() {
+                    clear_primary_selection(display, &self.seat);
+                }
+            }
+        }
+    }
 }

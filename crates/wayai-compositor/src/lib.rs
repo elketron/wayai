@@ -24,6 +24,7 @@ mod popup_grabs;
 mod running;
 mod spawn;
 mod state;
+mod wayland_selections;
 mod window_stack;
 mod x11_app;
 mod x11_clients;
