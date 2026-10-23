@@ -1,0 +1,83 @@
+# wayai
+
+A Wayland compositor built to be operated by an LLM. An agent drives ordinary Linux apps
+(Wayland and X11) through screenshots and input over MCP, while wayai keeps the screen simple
+and deterministic:
+
+- **One visible app at a time**, filling the screen: no overlap, focus or window placement
+  to reason about.
+- **Screenshot pixels are input coordinates.** What the agent sees is where it clicks.
+- **No input stealing.** The agent's pointer and keyboard exist only inside the compositor;
+  your real cursor and keyboard are untouched.
+- **A person can watch and help** in a browser: a live view of the session, plus annotations
+  (boxes, arrows, comments) the agent reads and replies to.
+
+It runs headless as a normal user process, rendering on the GPU when one is available.
+
+## Running
+
+Requires Linux, a Rust toolchain (pinned in `rust-toolchain.toml`), and Xwayland for X11 apps.
+
+```sh
+cargo run --release -p wayai
+```
+
+Then point an MCP client at it, e.g. Claude Code:
+
+```sh
+claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
+```
+
+and watch the session at <http://127.0.0.1:7878/view>.
+
+Options:
+
+| Flag | Default | |
+|---|---|---|
+| `--resolution WxH` | `1280x800` | Size of the virtual screen; `launch` can override it per app |
+| `--listen ADDR` | `127.0.0.1:7878` | Address for MCP (`/mcp`) and the viewer (`/view`) |
+| `--renderer auto\|gpu\|software` | `auto` | GLES on a GPU, or Pixman on the CPU |
+| `--render-node PATH` | | Pick a GPU, e.g. `/dev/dri/renderD128` |
+| `--no-xwayland` | | Wayland apps only |
+
+`RUST_LOG` controls logging (default `info`, to stderr).
+
+## MCP tools
+
+| Tool | |
+|---|---|
+| `launch`, `list_apps`, `switch_to`, `kill`, `restart`, `logs` | Start apps and manage the app stack; read an app's stdout/stderr, including after a crash |
+| `screenshot` | The screen, optionally scaled or cropped |
+| `click`, `double_click`, `drag`, `scroll`, `move` | Pointer input at screen pixels |
+| `type_text`, `key` | Keyboard input, including text outside the US layout |
+| `wait`, `wait_for_change` | Pause, or wait until the screen changes |
+| `annotations`, `reply_annotation` | Read what the person drew in the viewer, answer and resolve it |
+
+## Layout
+
+```
+crates/
+  wayai-core/        shared types: commands, geometry, screenshots, annotations
+  wayai-compositor/  smithay compositor: rendering, input injection, app stack, Xwayland
+  wayai-mcp/         MCP server (streamable HTTP)
+  wayai-viewer/      browser viewer and annotation endpoints
+  wayai/             the binary
+test-client/         Wayland and X11 test clients for the end-to-end tests
+```
+
+Design notes, invariants and code rules are in [CLAUDE.md](CLAUDE.md); the full spec is in
+`docs/`.
+
+## Tests
+
+```sh
+cargo test                          # software renderer
+WAYAI_TEST_RENDERER=gpu cargo test  # the same suite on the GPU
+```
+
+The end-to-end tests start a real compositor and real client processes and check screenshot
+pixels and the input the clients received.
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).
