@@ -18,6 +18,26 @@ use wayai_core::{
     Screenshot, request_blocking,
 };
 
+/// What the MCP server shares, with goldens in a fresh temporary directory per call.
+pub fn shared(
+    sink: std::sync::Arc<dyn wayai_core::CommandSink>,
+    annotations: std::sync::Arc<wayai_core::AnnotationStore>,
+) -> wayai_mcp::Shared {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "wayai-test-goldens-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    wayai_mcp::Shared {
+        sink,
+        annotations,
+        goldens: std::sync::Arc::new(wayai_mcp::GoldenStore::new(dir)),
+    }
+}
+
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 

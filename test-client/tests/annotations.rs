@@ -27,8 +27,9 @@ async fn serve(sink: Arc<dyn CommandSink>, shutdown: &CancellationToken) -> std:
         .local_addr()
         .expect("a bound listener has an address");
     let store = Arc::new(AnnotationStore::default());
-    let app = wayai_mcp::router(Arc::clone(&sink), Arc::clone(&store), true, shutdown)
-        .merge(wayai_viewer::router(sink, store, true));
+    let shared = support::shared(Arc::clone(&sink), Arc::clone(&store));
+    let app =
+        wayai_mcp::router(shared, true, shutdown).merge(wayai_viewer::router(sink, store, true));
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         axum::serve(listener, app)

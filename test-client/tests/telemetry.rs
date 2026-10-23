@@ -41,8 +41,7 @@ async fn connect(compositor: &wayai_compositor::RunningCompositor) -> (Client, C
     let shutdown = CancellationToken::new();
     let annotations = Arc::new(wayai_core::AnnotationStore::default());
     tokio::spawn(wayai_mcp::serve(
-        sink,
-        annotations,
+        support::shared(sink, annotations),
         listener,
         shutdown.clone(),
     ));

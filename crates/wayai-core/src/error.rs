@@ -26,6 +26,24 @@ pub enum ScreenshotError {
         width: u32,
         height: u32,
     },
+    #[error("cannot compare a {actual} screenshot with a {expected} one")]
+    SizeMismatch {
+        expected: crate::Resolution,
+        actual: crate::Resolution,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum GoldenNameError {
+    #[error(
+        "golden name {0:?} must be 1 to {max} characters",
+        max = crate::GoldenName::MAX_LEN
+    )]
+    Length(String),
+    #[error("golden name {0:?} must not start with '.'")]
+    LeadingDot(String),
+    #[error("golden name {0:?} may only use letters, digits, '-', '_' and '.'")]
+    Characters(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Error)]

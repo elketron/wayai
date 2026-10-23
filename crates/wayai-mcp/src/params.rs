@@ -133,6 +133,30 @@ pub struct WaitParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SaveGoldenParams {
+    /// Name to save it under: letters, digits, '-', '_' and '.'. Saving again replaces it.
+    pub name: String,
+    /// Only this part of the screen; the whole screen if left out.
+    pub region: Option<RegionParam>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssertScreenParams {
+    /// The golden to compare with, as given to `save_golden`.
+    pub name: String,
+    /// Allowed difference per color channel, 0 to 255 (default 8), for antialiasing and
+    /// rendering noise.
+    pub tolerance: Option<u8>,
+    /// Differing pixels that still count as a match (default 0).
+    pub max_differing_pixels: Option<usize>,
+    /// Screen regions to leave out, e.g. a clock or a blinking cursor.
+    pub ignore: Option<Vec<RegionParam>>,
+    /// Keep comparing until the screen matches or this many milliseconds pass (default 0:
+    /// compare once; at most 60000).
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct FrameStatsParams {
     /// App id; the visible app if left out.
     pub id: Option<u32>,

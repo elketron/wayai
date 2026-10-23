@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -10,17 +10,23 @@ use rmcp::model::{CallToolRequestParams, CallToolResponse};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use serde_json::{Value, json as json_value};
 use wayai_core::{
-    AnnotationStore, AppId, Command, CommandError, CommandSink, InputAction, KeyCombo, LaunchSpec,
-    MouseButton, Region, Resolution, Scale, ScreenPoint, request,
+    AnnotationStore, AppId, Command, CommandError, CommandSink, GoldenName, InputAction, KeyCombo,
+    LaunchSpec, MouseButton, Region, Resolution, Scale, ScreenPoint, request, visual_diff,
 };
 
+use crate::assertion::{self, Expectation, Verdict};
+use crate::golden::Golden;
+use crate::golden_store::{self, GoldenStore};
 use crate::image;
 use crate::params::{
-    AnnotationsParams, AppIdParams, ButtonParam, ClickParams, DragParams, FrameStatsParams,
-    KeyParams, LaunchParams, LogsParams, PointParams, ReplyAnnotationParams, ScreenshotParams,
-    ScrollParams, TypeTextParams, WaitForChangeParams, WaitParams, WaitUntilSettledParams,
+    AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, DragParams,
+    FrameStatsParams, KeyParams, LaunchParams, LogsParams, PointParams, ReplyAnnotationParams,
+    SaveGoldenParams, ScreenshotParams, ScrollParams, TypeTextParams, WaitForChangeParams,
+    WaitParams, WaitUntilSettledParams,
 };
+use crate::shared::Shared;
 use crate::tool_result::{ToolResult, failure, json, text};
 use crate::views;
 use crate::wait::{self, SettleOutcome, WaitOutcome};
@@ -34,6 +40,8 @@ const DEFAULT_MIN_CHANGED_PIXELS: usize = 50;
 const DEFAULT_QUIET_MS: u64 = 300;
 const MAX_QUIET_MS: u64 = 10_000;
 const DEFAULT_SETTLE_TIMEOUT_MS: u64 = 10_000;
+/// Default per-channel tolerance for visual assertions.
+const DEFAULT_TOLERANCE: u8 = 8;
 
 const INSTRUCTIONS: &str = "\
 wayai is a Wayland compositor you operate. It shows exactly one app at a time, filling the \
@@ -61,15 +69,18 @@ Your pointer and keyboard exist only inside wayai and never touch the host machi
 pub struct WayaiServer {
     sink: Arc<dyn CommandSink>,
     annotations: Arc<AnnotationStore>,
+    goldens: Arc<GoldenStore>,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl WayaiServer {
-    pub fn new(sink: Arc<dyn CommandSink>, annotations: Arc<AnnotationStore>) -> Self {
+    #[must_use]
+    pub fn new(shared: Shared) -> Self {
         Self {
-            sink,
-            annotations,
+            sink: shared.sink,
+            annotations: shared.annotations,
+            goldens: shared.goldens,
             tool_router: Self::tool_router(),
         }
     }
@@ -405,6 +416,128 @@ impl WayaiServer {
         text(format!("{done} The user sees it in the viewer."))
     }
 
+    #[tool(
+        description = "Save the screen (or a region of it) as a golden screenshot, to check \
+                       later with assert_screen, e.g. after a change or in another session. \
+                       The agent cursor is left out. Goldens are files that persist."
+    )]
+    async fn save_golden(&self, Parameters(params): Parameters<SaveGoldenParams>) -> ToolResult {
+        let name = match GoldenName::new(&params.name) {
+            Ok(name) => name,
+            Err(err) => return failure(err),
+        };
+        let region = match params.region.map(|r| region(r.x, r.y, r.width, r.height)) {
+            Some(Ok(region)) => Some(region),
+            Some(Err(err)) => return failure(err),
+            None => None,
+        };
+        let screen = match request(self.sink.as_ref(), Command::CleanScreenshot).await {
+            Ok(screen) => screen,
+            Err(err) => return failure(err),
+        };
+        let image = match region.map(|region| screen.crop(region)) {
+            Some(Ok(cropped)) => cropped,
+            Some(Err(err)) => return failure(err),
+            None => screen.clone(),
+        };
+        let golden = Golden {
+            name,
+            image,
+            screen: screen.resolution(),
+            region,
+            saved_at: SystemTime::now(),
+        };
+        let replaced = match self.goldens.save(&golden) {
+            Ok(replaced) => replaced,
+            Err(err) => return failure(err),
+        };
+        let png = image::png_base64(&golden.image)
+            .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+        let what = golden
+            .region
+            .map_or_else(|| "the whole screen".to_owned(), |r| format!("region {r}"));
+        let verb = if replaced { "Replaced" } else { "Saved" };
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(format!(
+                "{verb} golden {:?}: {what} of the {} screen. This is what it holds.",
+                golden.name.as_str(),
+                golden.screen
+            )),
+            ContentBlock::image(png, "image/png"),
+        ]))
+    }
+
+    #[tool(
+        description = "Check the screen against a golden screenshot saved with save_golden, \
+                       pixel by pixel (the agent cursor is left out). Fails with the number \
+                       and location of differing pixels and an image: golden | current | \
+                       differences in red. Use timeout_ms to wait for the screen to match, \
+                       and ignore for parts that change on their own."
+    )]
+    async fn assert_screen(
+        &self,
+        Parameters(params): Parameters<AssertScreenParams>,
+    ) -> ToolResult {
+        let timeout_ms = params.timeout_ms.unwrap_or(0);
+        if timeout_ms > MAX_WAIT_MS {
+            return failure(format!("timeout_ms can be at most {MAX_WAIT_MS}"));
+        }
+        let golden = match GoldenName::new(&params.name)
+            .map_err(|err| err.to_string())
+            .and_then(|name| self.goldens.load(&name).map_err(|err| err.to_string()))
+        {
+            Ok(golden) => golden,
+            Err(err) => return failure(err),
+        };
+        let ignore: Result<Vec<Region>, String> = params
+            .ignore
+            .unwrap_or_default()
+            .iter()
+            .map(|r| region(r.x, r.y, r.width, r.height))
+            .collect();
+        let ignore = match ignore {
+            Ok(ignore) => ignore,
+            Err(err) => return failure(err),
+        };
+        let expectation = Expectation {
+            golden: &golden,
+            tolerance: params.tolerance.unwrap_or(DEFAULT_TOLERANCE),
+            max_differing: params.max_differing_pixels.unwrap_or(0),
+            ignore: &ignore,
+            timeout: Duration::from_millis(timeout_ms),
+        };
+        match assertion::check(self.sink.as_ref(), &expectation).await {
+            Ok(verdict) => verdict_result(&expectation, verdict),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(description = "The golden screenshots saved with save_golden, and where they are kept.")]
+    async fn list_goldens(&self) -> ToolResult {
+        let goldens = match self.goldens.list() {
+            Ok(goldens) => goldens,
+            Err(err) => return failure(err),
+        };
+        let dir = self.goldens.dir().display().to_string();
+        if goldens.is_empty() {
+            return text(format!(
+                "No goldens in {dir} yet; save one with save_golden."
+            ));
+        }
+        let listed: Vec<Value> = goldens
+            .iter()
+            .map(|golden| {
+                json_value!({
+                    "name": golden.name.as_str(),
+                    "screen": golden.screen.to_string(),
+                    "region": golden.region.map(|r| r.to_string()),
+                    "saved_secs_ago": golden_store::age_secs(golden.saved_at),
+                })
+            })
+            .collect();
+        json(&json_value!({ "dir": dir, "goldens": listed }))
+    }
+
     /// Why the screen did not settle, for the agent.
     async fn still_changing(&self, timeout_ms: u64) -> String {
         let stats = request(self.sink.as_ref(), |reply| Command::FrameStats(None, reply)).await;
@@ -453,6 +586,49 @@ impl ServerHandler for WayaiServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("wayai", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+}
+
+/// The tool result for a visual assertion: success on a match, a tool error with the diff
+/// image otherwise.
+fn verdict_result(expected: &Expectation<'_>, verdict: Verdict) -> ToolResult {
+    let golden = expected.golden;
+    let name = golden.name.as_str();
+    let limits = format!(
+        "allowed {}, tolerance {}",
+        expected.max_differing, expected.tolerance
+    );
+    match verdict {
+        Verdict::Match { diff } => text(format!(
+            "Matches golden {name:?}: {} of {} compared pixels differ ({limits}).",
+            diff.differing, diff.compared
+        )),
+        Verdict::WrongScreen { actual } => failure(format!(
+            "The screen is {actual} but golden {name:?} was saved on a {} screen; switch \
+             to the app it was taken from, or save the golden again.",
+            golden.screen
+        )),
+        Verdict::Mismatch { diff, current } => {
+            let place = diff.bounds.map_or_else(String::new, |bounds| {
+                format!(
+                    ", all within {}",
+                    assertion::on_screen(golden.region, bounds)
+                )
+            });
+            let picture = visual_diff::diff_image(&golden.image, &current, &diff);
+            let png = image::png_base64(&picture)
+                .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+            Ok(CallToolResult::error(vec![
+                ContentBlock::text(format!(
+                    "Does not match golden {name:?}: {} of {} compared pixels differ \
+                     ({limits}){place} (screen coordinates). The image shows golden | \
+                     current | differences in red. If the change is intended, save_golden \
+                     again.",
+                    diff.differing, diff.compared
+                )),
+                ContentBlock::image(png, "image/png"),
+            ]))
+        }
     }
 }
 

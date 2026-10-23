@@ -85,8 +85,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     let shutdown = CancellationToken::new();
     let annotations = Arc::new(wayai_core::AnnotationStore::default());
     let server = tokio::spawn(wayai_mcp::serve(
-        sink,
-        annotations,
+        support::shared(sink, annotations),
         listener,
         shutdown.clone(),
     ));
@@ -103,6 +102,7 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     tools.sort();
     let expected = [
         "annotations",
+        "assert_screen",
         "click",
         "double_click",
         "drag",
@@ -111,10 +111,12 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
         "kill",
         "launch",
         "list_apps",
+        "list_goldens",
         "logs",
         "move",
         "reply_annotation",
         "restart",
+        "save_golden",
         "screenshot",
         "scroll",
         "switch_to",
@@ -187,8 +189,7 @@ async fn wait_for_change_sees_an_app_appear_and_times_out_on_a_still_screen() {
     let shutdown = CancellationToken::new();
     let annotations = Arc::new(wayai_core::AnnotationStore::default());
     let server = tokio::spawn(wayai_mcp::serve(
-        sink,
-        annotations,
+        support::shared(sink, annotations),
         listener,
         shutdown.clone(),
     ));

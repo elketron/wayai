@@ -10,6 +10,7 @@ mod command;
 mod command_sink;
 mod error;
 mod frame_stats;
+mod golden_name;
 mod input;
 mod key_combo;
 mod raster;
@@ -17,9 +18,11 @@ mod region;
 mod request;
 mod resolution;
 mod scale;
+mod screen_diff;
 mod screen_point;
 mod screenshot;
 mod stored_batch;
+pub mod visual_diff;
 
 pub use annotation::{Annotation, AnnotationBatch};
 pub use annotation_store::AnnotationStore;
@@ -28,15 +31,18 @@ pub use app_id::AppId;
 pub use command::{Command, Reply};
 pub use command_sink::CommandSink;
 pub use error::{
-    AnnotationError, CommandError, KeyComboError, ResolutionError, ScaleError, ScreenshotError,
+    AnnotationError, CommandError, GoldenNameError, KeyComboError, ResolutionError, ScaleError,
+    ScreenshotError,
 };
 pub use frame_stats::FrameStats;
+pub use golden_name::GoldenName;
 pub use input::{InputAction, Modifier, MouseButton};
 pub use key_combo::KeyCombo;
 pub use region::Region;
 pub use request::{request, request_blocking};
 pub use resolution::Resolution;
 pub use scale::Scale;
+pub use screen_diff::ScreenDiff;
 pub use screen_point::ScreenPoint;
 pub use screenshot::Screenshot;
 pub use stored_batch::{AgentReply, BatchStatus, StoredBatch};

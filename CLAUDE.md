@@ -57,6 +57,14 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   gaps over 1 s are idle) and time to first frame. `wait_until_settled` polls `QuietFor`:
   time since the visible app's last frame above a pixel threshold, or since another window
   became visible; zero while a launched app has not shown its window.
+- **Visual assertions:** `save_golden` stores the screen (or a region) as
+  `<name>.png` + `<name>.json` (region, screen size) in the goldens directory (`--goldens`,
+  default `$XDG_DATA_HOME/wayai/goldens`); names are `GoldenName` value objects that cannot
+  leave it. `assert_screen` compares a cursor-free screenshot (`CleanScreenshot`), cut to
+  the golden's region, per pixel with a channel tolerance, optional ignored regions, and
+  an optional timeout to wait for a match; a failure is a tool error with the differing
+  count, their bounds and a golden | current | diff image. The comparison is pure
+  (`wayai_core::visual_diff`); storage lives in `wayai-mcp` (`GoldenStore`).
 - **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are
   read back from it. `--renderer auto` (default) composites with GLES on the first hardware
   GPU that EGL lists (opened through EGL's device platform on its render node, no GBM) and
@@ -129,7 +137,8 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 `screenshot` (optional scale, region), `click`, `double_click`, `drag`, `scroll`, `move`,
 `type_text`, `key`, `launch`, `list_apps`, `logs`, `kill`, `restart`, `wait`,
 `wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
-`resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`.
+`resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`, `save_golden`,
+`assert_screen`, `list_goldens`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

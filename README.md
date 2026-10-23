@@ -39,6 +39,7 @@ Options:
 | `--renderer auto\|gpu\|software` | `auto` | GLES on a GPU, or Pixman on the CPU |
 | `--render-node PATH` | | Pick a GPU, e.g. `/dev/dri/renderD128` |
 | `--no-xwayland` | | Wayland apps only |
+| `--goldens DIR` | `~/.local/share/wayai/goldens` | Where golden screenshots are kept |
 
 `RUST_LOG` controls logging (default `info`, to stderr).
 
@@ -52,6 +53,7 @@ Options:
 | `type_text`, `key` | Keyboard input, including text outside the US layout |
 | `wait`, `wait_for_change`, `wait_until_settled` | Pause, wait until the screen changes, or until it stops changing |
 | `frame_stats` | An app's frame rate, jank and time to first frame |
+| `save_golden`, `assert_screen`, `list_goldens` | Visual assertions: compare the screen (or a region) with a saved golden screenshot |
 | `annotations`, `reply_annotation` | Read what the person drew in the viewer, answer and resolve it |
 
 ## Layout

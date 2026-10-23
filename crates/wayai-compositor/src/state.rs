@@ -9,7 +9,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::channel::Sender;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER, Transform};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform};
 use smithay::wayland::compositor::CompositorState;
 use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState};
 use smithay::wayland::output::OutputManagerState;
@@ -188,12 +188,11 @@ impl State {
         match command {
             Command::Screenshot(reply) => {
                 let cursor = self.cursor_visible.then(|| self.pointer.current_location());
-                let result = self
-                    .renderer
-                    .screenshot(&self.space, &self.output, cursor)
-                    .map_err(|err| CommandError::Render(err.to_string()));
                 // The requester may have given up waiting; that is not our problem.
-                let _ = reply.send(result);
+                let _ = reply.send(self.screenshot(cursor));
+            }
+            Command::CleanScreenshot(reply) => {
+                let _ = reply.send(self.screenshot(None));
             }
             Command::Input(action, reply) => input::apply(self, action, reply),
             Command::Launch(spec, reply) => {
@@ -217,6 +216,16 @@ impl State {
                 let _ = reply.send(Ok(telemetry::quiet_for(self, min_pixels)));
             }
         }
+    }
+
+    /// The output's pixels, with the agent cursor at `cursor` if given.
+    fn screenshot(
+        &mut self,
+        cursor: Option<Point<f64, Logical>>,
+    ) -> Result<wayai_core::Screenshot, CommandError> {
+        self.renderer
+            .screenshot(&self.space, &self.output, cursor)
+            .map_err(|err| CommandError::Render(err.to_string()))
     }
 
     pub fn stop(&self) {

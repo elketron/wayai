@@ -12,6 +12,9 @@ pub type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
 pub enum Command {
     /// Render the visible app and return the output's pixels.
     Screenshot(Reply<Screenshot>),
+    /// Like `Screenshot`, without the agent cursor: for comparing screens, where the
+    /// pointer position must not matter.
+    CleanScreenshot(Reply<Screenshot>),
     /// Inject pointer or keyboard input as the agent. Never touches the host's real devices.
     Input(InputAction, Reply<()>),
     /// Start an app on top of the stack. Replies once the process is spawned, before it has

@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use wayai_compositor::{CompositorConfig, RendererChoice};
 use wayai_core::{AnnotationStore, CommandSink, Resolution};
+use wayai_mcp::{GoldenStore, Shared};
 
 /// A Wayland compositor operated by an LLM over MCP.
 #[derive(Debug, Parser)]
@@ -36,6 +37,11 @@ struct Args {
     /// renderer.
     #[arg(long)]
     render_node: Option<PathBuf>,
+
+    /// Where golden screenshots for visual assertions are kept. Defaults to wayai/goldens
+    /// in the XDG data directory, usually ~/.local/share.
+    #[arg(long)]
+    goldens: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -59,6 +65,10 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
     let renderer = renderer_choice(args.renderer, args.render_node.clone())?;
+    let goldens = GoldenStore::new(match args.goldens {
+        Some(dir) => dir,
+        None => default_goldens_dir()?,
+    });
     let listener = TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("could not listen on {}", args.listen))?;
@@ -77,7 +87,7 @@ async fn main() -> Result<()> {
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
     let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
-    let served = serve(sink, listener, shutdown).await;
+    let served = serve(sink, goldens, listener, shutdown).await;
 
     tracing::info!("shutting down");
     tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
@@ -98,6 +108,7 @@ fn renderer_choice(renderer: RendererArg, node: Option<PathBuf>) -> Result<Rende
 /// Serves the MCP endpoint and the browser viewer together until `shutdown`.
 async fn serve(
     sink: Arc<dyn CommandSink>,
+    goldens: GoldenStore,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -107,13 +118,17 @@ async fn serve(
         tracing::warn!(%address, "MCP and viewer are reachable from the network");
     }
     let annotations = Arc::new(AnnotationStore::default());
-    let app = wayai_mcp::router(
-        Arc::clone(&sink),
-        Arc::clone(&annotations),
+    tracing::info!(dir = %goldens.dir().display(), "golden screenshots");
+    let shared = Shared {
+        sink: Arc::clone(&sink),
+        annotations: Arc::clone(&annotations),
+        goldens: Arc::new(goldens),
+    };
+    let app = wayai_mcp::router(shared, loopback_only, &shutdown).merge(wayai_viewer::router(
+        sink,
+        annotations,
         loopback_only,
-        &shutdown,
-    )
-    .merge(wayai_viewer::router(sink, annotations, loopback_only));
+    ));
     tracing::info!(
         mcp = %format!("http://{address}/mcp"),
         viewer = %format!("http://{address}/view"),
@@ -123,6 +138,16 @@ async fn serve(
         .with_graceful_shutdown(shutdown.cancelled_owned())
         .await?;
     Ok(())
+}
+
+/// `$XDG_DATA_HOME/wayai/goldens`, or `~/.local/share/wayai/goldens`.
+fn default_goldens_dir() -> Result<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .context("neither XDG_DATA_HOME nor HOME is set; pass --goldens")?;
+    Ok(data.join("wayai").join("goldens"))
 }
 
 /// Cancels `shutdown` on Ctrl+C or SIGTERM.
