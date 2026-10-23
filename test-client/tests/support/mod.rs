@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use client_process::ClientProcess;
-use wayai_compositor::{CompositorConfig, CompositorHandle, RunningCompositor};
+use wayai_compositor::{CompositorConfig, CompositorHandle, RendererChoice, RunningCompositor};
 use wayai_core::{
     AppId, AppInfo, AppLogs, Command, CommandError, InputAction, LaunchSpec, Resolution,
     Screenshot, request_blocking,
@@ -31,12 +31,50 @@ pub fn compositor_with_xwayland(width: u32, height: u32) -> RunningCompositor {
 }
 
 fn spawn_compositor(width: u32, height: u32, xwayland: bool) -> RunningCompositor {
+    spawn_with(width, height, xwayland, test_renderer())
+}
+
+/// A compositor without Xwayland on a specific renderer.
+pub fn compositor_with_renderer(
+    width: u32,
+    height: u32,
+    renderer: RendererChoice,
+) -> RunningCompositor {
+    spawn_with(width, height, false, renderer)
+}
+
+fn spawn_with(
+    width: u32,
+    height: u32,
+    xwayland: bool,
+    renderer: RendererChoice,
+) -> RunningCompositor {
     wayai_compositor::spawn(CompositorConfig {
         resolution: Resolution::new(width, height).expect("test resolutions are in range"),
         socket_name: None,
         xwayland,
+        renderer,
     })
     .expect("compositor starts")
+}
+
+/// Whether this machine has a GPU render node. Tests that need a GPU pass trivially
+/// without one, so the suite still runs on machines without a GPU.
+pub fn has_render_node() -> bool {
+    std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+    })
+}
+
+/// Software by default, so results do not depend on the machine's GPU.
+/// `WAYAI_TEST_RENDERER=gpu` runs the suite on the GPU instead.
+pub fn test_renderer() -> RendererChoice {
+    match std::env::var("WAYAI_TEST_RENDERER").as_deref() {
+        Ok("gpu") => RendererChoice::Gpu(None),
+        _ => RendererChoice::Software,
+    }
 }
 
 pub fn screenshot(handle: &CompositorHandle) -> Screenshot {

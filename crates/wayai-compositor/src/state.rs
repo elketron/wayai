@@ -11,6 +11,7 @@ use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER, Transform};
 use smithay::wayland::compositor::CompositorState;
+use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState};
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::DataDeviceState;
@@ -25,6 +26,7 @@ use wayai_core::{AppId, Command, CommandError, Resolution};
 use crate::CompositorError;
 use crate::apps::App;
 use crate::apps::{self, AppRegistry, ProcessEvent};
+use crate::config::RendererChoice;
 use crate::geometry;
 use crate::input::{self, KeyLookup};
 use crate::keyboard_focus::KeyboardFocus;
@@ -54,6 +56,13 @@ pub struct State {
     )]
     viewporter_state: ViewporterState,
     pub xwayland_shell_state: XWaylandShellState,
+    pub dmabuf_state: DmabufState,
+    /// The linux-dmabuf global, only when compositing on a GPU.
+    #[expect(
+        dead_code,
+        reason = "kept alive so the linux-dmabuf global stays registered"
+    )]
+    dmabuf_global: Option<DmabufGlobal>,
     /// The X11 window manager, once Xwayland is ready.
     pub xwm: Option<X11Wm>,
     /// Xwayland's display number, for `DISPLAY` in launched apps. `None` without Xwayland.
@@ -96,7 +105,7 @@ pub struct State {
     /// resolution, because apps such as the Android emulator size themselves to the screen
     /// at startup.
     pub arriving: Option<AppId>,
-    renderer: OutputRenderer,
+    pub renderer: OutputRenderer,
     loop_signal: LoopSignal,
     started: Instant,
 }
@@ -106,11 +115,14 @@ impl State {
         display: &DisplayHandle,
         wiring: LoopWiring,
         resolution: Resolution,
+        renderer: &RendererChoice,
     ) -> Result<Self, CompositorError> {
         let output = create_output(display, resolution);
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
-        let renderer = OutputRenderer::new(&output, resolution)?;
+        let mut renderer = OutputRenderer::new(renderer, &output, resolution)?;
+        let mut dmabuf_state = DmabufState::new();
+        let dmabuf_global = create_dmabuf_global(display, &mut renderer, &mut dmabuf_state)?;
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(display, "agent");
         let pointer = seat.add_pointer();
@@ -128,6 +140,8 @@ impl State {
             primary_selection_state: PrimarySelectionState::new::<Self>(display),
             viewporter_state: ViewporterState::new::<Self>(display),
             xwayland_shell_state: XWaylandShellState::new::<Self>(display),
+            dmabuf_state,
+            dmabuf_global,
             xwm: None,
             x11_display: None,
             x11_clients: None,
@@ -286,6 +300,24 @@ impl State {
             });
         }
     }
+}
+
+/// Lets clients hand over GPU buffers, when compositing on a GPU. The feedback names the
+/// render node, so clients (and Xwayland) allocate on the GPU that composites.
+fn create_dmabuf_global(
+    display: &DisplayHandle,
+    renderer: &mut OutputRenderer,
+    dmabuf_state: &mut DmabufState,
+) -> Result<Option<DmabufGlobal>, CompositorError> {
+    let Some((node, formats)) = renderer.dmabuf_support() else {
+        return Ok(None);
+    };
+    let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats)
+        .build()
+        .map_err(|err| CompositorError::Renderer(format!("dmabuf feedback: {err}")))?;
+    Ok(Some(
+        dmabuf_state.create_global_with_default_feedback::<State>(display, &feedback),
+    ))
 }
 
 fn keyboard_focus(window: &Window) -> Option<KeyboardFocus> {

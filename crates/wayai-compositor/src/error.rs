@@ -1,4 +1,8 @@
-use smithay::backend::renderer::pixman::PixmanError;
+use std::path::PathBuf;
+
+use smithay::backend::drm::CreateDrmNodeError;
+use smithay::backend::egl;
+use smithay::backend::renderer::gles::GlesError;
 use smithay::reexports::wayland_server::BindError;
 use thiserror::Error;
 use wayai_core::ScreenshotError;
@@ -15,6 +19,10 @@ pub enum CompositorError {
     Keyboard(String),
     #[error("could not create the renderer: {0}")]
     Renderer(String),
+    #[error(transparent)]
+    Gpu(#[from] GpuError),
+    #[error("could not set up the output: {0}")]
+    Output(#[from] RenderError),
     #[error("could not start the compositor thread: {0}")]
     Thread(#[from] std::io::Error),
     #[error("the compositor thread exited during startup")]
@@ -23,11 +31,31 @@ pub enum CompositorError {
     Panicked,
 }
 
+/// Why no GPU could be opened for compositing.
+#[derive(Debug, Error)]
+pub enum GpuError {
+    #[error("{path} is not a DRM device node: {source}")]
+    NotANode {
+        path: PathBuf,
+        source: CreateDrmNodeError,
+    },
+    #[error("could not list GPUs through EGL: {0}")]
+    Enumerate(#[source] egl::Error),
+    #[error("could not open an EGL display: {0}")]
+    Display(#[source] egl::Error),
+    #[error("could not create an EGL context: {0}")]
+    Context(#[source] egl::Error),
+    #[error("could not create the GLES renderer: {0}")]
+    Gles(#[from] GlesError),
+    #[error("no usable GPU found{}", wanted.as_ref().map(|path| format!(" at {}", path.display())).unwrap_or_default())]
+    NotFound { wanted: Option<PathBuf> },
+}
+
 /// Why a screenshot could not be rendered. Internal; reported to the agent as text.
 #[derive(Debug, Error)]
 pub enum RenderError {
-    #[error(transparent)]
-    Pixman(#[from] PixmanError),
+    #[error("renderer failed: {0}")]
+    Renderer(String),
     #[error("could not compose the output: {0}")]
     Compose(String),
     #[error(transparent)]

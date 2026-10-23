@@ -82,7 +82,12 @@ fn setup(
         process_events,
         socket_name: socket_name.clone(),
     };
-    let mut state = State::new(&display.handle(), wiring, config.resolution)?;
+    let mut state = State::new(
+        &display.handle(),
+        wiring,
+        config.resolution,
+        &config.renderer,
+    )?;
     if config.xwayland {
         xwayland::start(&mut state, &display.handle());
     }

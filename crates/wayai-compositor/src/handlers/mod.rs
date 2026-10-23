@@ -2,6 +2,7 @@
 //! holds impls for `State` only.
 
 mod compositor;
+mod dmabuf;
 mod output;
 mod seat;
 mod selection;

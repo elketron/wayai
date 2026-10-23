@@ -28,8 +28,9 @@ rustix = { version = "1.1.5", features = ["process"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-smithay = { version = "0.7.0", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend", "xwayland"] }
+smithay = { version = "0.7.0", default-features = false, features = ["backend_drm", "backend_egl", "desktop", "renderer_gl", "renderer_pixman", "wayland_frontend", "xwayland"] }
 smithay-client-toolkit = "0.21.1"
+gbm = { version = "0.18.0", default-features = false }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "net", "signal"] }
 tokio-tungstenite = "0.29.0"

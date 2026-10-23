@@ -26,7 +26,8 @@ crates/
   wayai-mcp/         rmcp server, tool schemas, tool <-> Command translation
   wayai-viewer/      browser viewer: /view page + /view/ws JPEG frame stream
   wayai/             binary: CLI args, wires event loop + runtime + channel together
-test-client/         small SCTK Wayland client that draws known patterns and logs received input
+test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 twin that draw known
+                     patterns and log received input
 ```
 
 - **Threading:** the compositor runs single-threaded on smithay's `calloop` loop and owns all
@@ -46,8 +47,15 @@ test-client/         small SCTK Wayland client that draws known patterns and log
   notes unread batches; the `annotations` tool returns them (JSON + the frame with markup
   drawn in) and marks them read; screenshots draw unread markup unless
   `annotations: false`. Comment text is data only; screenshots show a ring marker.
-- **Renderer (v1):** smithay's Pixman software renderer, headless. Screenshots are read from
-  the compositor's own framebuffer. GPU/GLES is v2.
+- **Renderer:** headless, into an offscreen buffer the size of the output; screenshots are
+  read back from it. `--renderer auto` (default) composites with GLES on the first hardware
+  GPU that EGL lists (opened through EGL's device platform on its render node, no GBM) and
+  falls back to smithay's Pixman software renderer; `--renderer gpu` / `--render-node` require
+  a GPU, `--renderer software` never uses one. One generic `Canvas<R, B>` does the drawing for
+  both. With a GPU, `linux-dmabuf` v4 is offered with feedback naming the render node, so
+  clients and Xwayland (glamor) render on the GPU and hand over dmabufs; a dmabuf is accepted
+  only if the renderer can import it. `gpu.rs` is the only module with `unsafe` (EGL display
+  and GLES renderer creation).
 - **Output:** one virtual output, default 1280x800 (`--resolution`). `launch` can give an app
   its own resolution; the output switches to the visible app's resolution, so screenshots
   and input always map 1:1 to that app (a portrait phone app gets a portrait screen). The
@@ -91,6 +99,7 @@ how to reproduce, what was ruled out, and next steps. Check there before chasing
 
 ```sh
 cargo run -p wayai -- --resolution 1280x800 --listen 127.0.0.1:7878
+# GPU: --renderer auto|gpu|software, --render-node /dev/dri/renderD128
 claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 # watch the session: http://127.0.0.1:7878/view
 ```
@@ -145,3 +154,7 @@ through clicks and keystrokes, and read the output of a crash.
 - New behavior gets a test. End-to-end tests live in `test-client/tests/`: they start the real
   compositor with `wayai_compositor::spawn`, launch the `test-client` binary against it, and
   assert on screenshot pixels and the input events the client logged. Don't mock smithay.
+  Tests use the software renderer so results don't depend on the GPU;
+  `WAYAI_TEST_RENDERER=gpu cargo test` runs the suite on the GPU. `tests/gpu.rs` always
+  tests the GPU path (with `test-client-dmabuf`, which draws into a GBM buffer) and passes
+  trivially on machines without a render node.

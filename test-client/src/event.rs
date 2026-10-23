@@ -57,6 +57,10 @@ pub enum ClientEvent {
         alt: bool,
         logo: bool,
     },
+    /// The client could not do what it is for, e.g. the compositor rejected its buffer.
+    Error {
+        message: String,
+    },
 }
 
 /// Writes one event as a JSON line on stdout, the channel tests read.
