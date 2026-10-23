@@ -43,10 +43,22 @@ test-client/         small SCTK Wayland client that draws known patterns and log
 - **Windows:** xdg-shell only (no XWayland in v1). Every toplevel is configured fullscreen at
   the output size. Popups render as part of their parent's surface tree. Secondary toplevels
   of an app are stacked; the topmost is shown. A client that ignores its configured size is
-  drawn at (0,0) on black.
-- **App stack:** `launch` stacks the new app on top and makes it visible; it never kills a
-  running app. Children get `WAYLAND_DISPLAY` for our socket; stdout and stderr go into ring
-  buffers. Exited apps keep their entry (logs + exit code). `restart` keeps the same `AppId`.
+  drawn at (0,0) on black. A window joins the stack only after its first buffer, so the
+  previous app stays visible until the new one has drawn.
+- **App stack:** `launch` stacks the new app on top; it never kills a running app. Each app
+  gets its own Wayland socket (`<main socket>-app<id>`), which ties every client it or its
+  children open to its `AppId`. Apps run in their own process group with `DISPLAY` removed.
+  stdout and stderr are kept per app (1 MiB each). Exited apps keep their entry (logs + exit
+  status). `kill` sends SIGTERM to the group, SIGKILL after 2s. `restart` keeps the `AppId`.
+
+## Running
+
+```sh
+cargo run -p wayai -- --resolution 1280x800 --listen 127.0.0.1:7878
+claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
+```
+
+`RUST_LOG` controls logging (default `info`, to stderr).
 
 ### v1 MCP tools
 

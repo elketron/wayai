@@ -144,7 +144,6 @@ impl State {
 
     pub fn stop(&self) {
         tracing::info!("all compositor handles dropped, stopping");
-        apps::commands::terminate_all(self);
         self.loop_signal.stop();
     }
 

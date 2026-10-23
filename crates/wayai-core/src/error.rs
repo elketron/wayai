@@ -17,6 +17,21 @@ pub enum ScreenshotError {
         expected: usize,
         actual: usize,
     },
+    #[error(
+        "region {region} does not fit in the {width}x{height} output; \
+         it must lie entirely within 0..{width} by 0..{height}"
+    )]
+    RegionOutside {
+        region: crate::Region,
+        width: u32,
+        height: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+pub enum ScaleError {
+    #[error("scale {0} is out of range; use a value from {min} to 1.0", min = crate::Scale::MIN)]
+    OutOfRange(f64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

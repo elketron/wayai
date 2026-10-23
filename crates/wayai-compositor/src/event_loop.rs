@@ -8,7 +8,7 @@ use std::time::Duration;
 use smithay::reexports::calloop::channel::{self, Event, Sender};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction};
 use smithay::reexports::wayland_server::Display;
 use smithay::wayland::socket::ListeningSocketSource;
 use wayai_core::Command;
@@ -23,7 +23,7 @@ use crate::{CompositorConfig, CompositorError};
 /// How often the visible app gets frame callbacks.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-pub type Ready = Result<(Sender<Command>, OsString), CompositorError>;
+pub type Ready = Result<(Sender<Command>, OsString, LoopSignal), CompositorError>;
 
 /// Runs the compositor. Reports startup success or failure on `ready` exactly once.
 pub fn run(config: &CompositorConfig, ready: &mpsc::Sender<Ready>) -> Result<(), CompositorError> {
@@ -34,19 +34,21 @@ pub fn run(config: &CompositorConfig, ready: &mpsc::Sender<Ready>) -> Result<(),
     let mut data = match setup(config, &event_loop) {
         Ok((data, sender, socket_name)) => {
             // The spawner only goes away if its thread died; nothing left to report to.
-            let _ = ready.send(Ok((sender, socket_name)));
+            let _ = ready.send(Ok((sender, socket_name, event_loop.get_signal())));
             data
         }
         Err(err) => return report(ready, err),
     };
 
-    event_loop
+    let result = event_loop
         .run(None, &mut data, |data| {
             if let Err(err) = data.display.flush_clients() {
                 tracing::warn!(%err, "failed to flush Wayland clients");
             }
         })
-        .map_err(|err| CompositorError::EventLoop(err.to_string()))
+        .map_err(|err| CompositorError::EventLoop(err.to_string()));
+    apps::commands::terminate_all(&data.state);
+    result
 }
 
 /// Sends `err` to the spawner. A failed send means the spawner is gone, so there is no one

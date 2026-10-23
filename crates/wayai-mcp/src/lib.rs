@@ -2,3 +2,13 @@
 //!
 //! Exposes the agent's tools over streamable HTTP and translates each tool call into a
 //! `wayai-core` command for the compositor. Never sees smithay types.
+
+mod image;
+mod params;
+mod serve;
+mod server;
+mod tool_result;
+mod views;
+
+pub use serve::serve;
+pub use server::WayaiServer;

@@ -1,0 +1,116 @@
+//! Tool arguments as the agent sends them. Converted to `wayai-core` types in the server.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonParam {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RegionParam {
+    /// Left edge, in output pixels.
+    pub x: u32,
+    /// Top edge, in output pixels.
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScreenshotParams {
+    /// Downscale factor from 0.05 to 1.0 (default 1.0). Scaled images no longer map 1:1 to
+    /// input coordinates: divide image coordinates by the scale before clicking.
+    pub scale: Option<f64>,
+    /// Only return this part of the screen. Image coordinates are then relative to the
+    /// region's top-left corner: add x and y before clicking.
+    pub region: Option<RegionParam>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PointParams {
+    /// Output pixels from the left edge; same as full-size screenshot pixels.
+    pub x: u32,
+    /// Output pixels from the top edge; same as full-size screenshot pixels.
+    pub y: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ClickParams {
+    pub x: u32,
+    pub y: u32,
+    /// Mouse button (default left).
+    #[serde(default)]
+    pub button: ButtonParam,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DragParams {
+    pub from_x: u32,
+    pub from_y: u32,
+    pub to_x: u32,
+    pub to_y: u32,
+    /// Mouse button held during the drag (default left).
+    #[serde(default)]
+    pub button: ButtonParam,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScrollParams {
+    /// Where to scroll, in output pixels.
+    pub x: u32,
+    pub y: u32,
+    /// Wheel steps to the right (negative scrolls left). Default 0.
+    #[serde(default)]
+    pub dx: i32,
+    /// Wheel steps down (negative scrolls up). Default 0.
+    #[serde(default)]
+    pub dy: i32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TypeTextParams {
+    /// Text to type into the visible app. "\n" presses Return, "\t" presses Tab.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeyParams {
+    /// A key with optional modifiers joined by '+', e.g. "Return", "ctrl+s",
+    /// "ctrl+shift+t", "alt+F4", "Escape", "Left". Keys use xkb names.
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LaunchParams {
+    /// Executable name (looked up in PATH) or path.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables for the app.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Working directory (default: wayai's own).
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AppIdParams {
+    /// App id as returned by `launch` or `list_apps`.
+    pub id: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LogsParams {
+    /// App id as returned by `launch` or `list_apps`.
+    pub id: u32,
+    /// Number of trailing lines per stream (default 200).
+    pub lines: Option<usize>,
+}

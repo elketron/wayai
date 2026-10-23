@@ -24,8 +24,9 @@ impl XdgShellHandler for State {
             state.states.set(xdg_toplevel::State::Fullscreen);
             state.states.set(xdg_toplevel::State::Activated);
         });
-        self.windows.push(Window::new_wayland_window(surface));
-        self.show_visible();
+        // Shown once it has drawn; see `WindowStack`.
+        self.windows
+            .add_pending(Window::new_wayland_window(surface));
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

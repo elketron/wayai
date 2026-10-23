@@ -17,10 +17,11 @@ pub fn spawn(config: CompositorConfig) -> Result<RunningCompositor, CompositorEr
     let ready = ready_rx
         .recv()
         .map_err(|_| CompositorError::StartupAborted)?;
-    let (sender, socket_name) = ready?;
+    let (sender, socket_name, signal) = ready?;
     Ok(RunningCompositor::new(
         CompositorHandle::new(sender),
         socket_name,
+        signal,
         thread,
     ))
 }

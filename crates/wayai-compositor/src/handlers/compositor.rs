@@ -36,11 +36,13 @@ impl CompositorHandler for State {
             return;
         };
         window.on_commit();
-        let Some(toplevel) = window.toplevel() else {
-            return;
-        };
-        if !toplevel.is_initial_configure_sent() {
+        if let Some(toplevel) = window.toplevel()
+            && !toplevel.is_initial_configure_sent()
+        {
             toplevel.send_configure();
+        }
+        if self.windows.map_if_ready(&root) {
+            self.show_visible();
         }
     }
 }

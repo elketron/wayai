@@ -1,6 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::thread::JoinHandle;
 
+use smithay::reexports::calloop::LoopSignal;
+
 use crate::{CompositorError, CompositorHandle};
 
 /// A compositor running on its own thread.
@@ -8,6 +10,7 @@ use crate::{CompositorError, CompositorHandle};
 pub struct RunningCompositor {
     handle: CompositorHandle,
     socket_name: OsString,
+    signal: LoopSignal,
     thread: JoinHandle<Result<(), CompositorError>>,
 }
 
@@ -15,11 +18,13 @@ impl RunningCompositor {
     pub(crate) fn new(
         handle: CompositorHandle,
         socket_name: OsString,
+        signal: LoopSignal,
         thread: JoinHandle<Result<(), CompositorError>>,
     ) -> Self {
         Self {
             handle,
             socket_name,
+            signal,
             thread,
         }
     }
@@ -43,5 +48,16 @@ impl RunningCompositor {
     pub fn join(self) -> Result<(), CompositorError> {
         drop(self.handle);
         self.thread.join().map_err(|_| CompositorError::Panicked)?
+    }
+
+    /// Stops the compositor now, even if other handles remain, and waits for it. Running
+    /// apps get SIGTERM.
+    ///
+    /// # Errors
+    /// Returns the error the event loop stopped with, or [`CompositorError::Panicked`].
+    pub fn shutdown(self) -> Result<(), CompositorError> {
+        self.signal.stop();
+        self.signal.wakeup();
+        self.join()
     }
 }

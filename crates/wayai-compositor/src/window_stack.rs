@@ -1,3 +1,4 @@
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -8,29 +9,51 @@ use wayai_core::AppId;
 
 use crate::client_state::ClientState;
 
-/// All toplevel windows, oldest first. The last one is the only visible window.
+/// All toplevel windows. A window joins the stack, on top, once it has drawn its first
+/// buffer; until then it waits in `pending`, so the previous app stays on screen instead of
+/// an empty one. The last window in the stack is the only visible window.
 #[derive(Debug, Default)]
 pub struct WindowStack {
+    /// Mapped windows, oldest first.
     windows: Vec<Window>,
+    /// Windows that have not drawn anything yet.
+    pending: Vec<Window>,
 }
 
 impl WindowStack {
-    pub fn push(&mut self, window: Window) {
-        self.windows.push(window);
+    pub fn add_pending(&mut self, window: Window) {
+        self.pending.push(window);
     }
 
-    /// Removes the window whose toplevel owns `surface`. Returns whether one was removed.
+    /// Moves the pending window for `surface` onto the stack once it has a buffer. Returns
+    /// whether it did, i.e. whether the visible window changed.
+    pub fn map_if_ready(&mut self, surface: &WlSurface) -> bool {
+        let Some(index) = self.pending.iter().position(|w| owns(w, surface)) else {
+            return false;
+        };
+        if !has_buffer(&self.pending[index]) {
+            return false;
+        }
+        let window = self.pending.remove(index);
+        self.windows.push(window);
+        true
+    }
+
+    /// Forgets the window whose toplevel owns `surface`. Returns whether the stack (rather
+    /// than only the pending list) changed.
     pub fn remove(&mut self, surface: &WlSurface) -> bool {
+        self.pending.retain(|window| !owns(window, surface));
         let before = self.windows.len();
-        self.windows
-            .retain(|window| window.wl_surface().as_deref() != Some(surface));
+        self.windows.retain(|window| !owns(window, surface));
         self.windows.len() != before
     }
 
+    /// The window, mapped or pending, whose toplevel owns `surface`.
     pub fn find(&self, surface: &WlSurface) -> Option<&Window> {
         self.windows
             .iter()
-            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .chain(&self.pending)
+            .find(|window| owns(window, surface))
     }
 
     pub fn visible(&self) -> Option<&Window> {
@@ -44,6 +67,17 @@ impl WindowStack {
             .rev()
             .find(|window| app_of(window) == Some(app))
     }
+}
+
+fn owns(window: &Window, surface: &WlSurface) -> bool {
+    window.wl_surface().as_deref() == Some(surface)
+}
+
+fn has_buffer(window: &Window) -> bool {
+    window
+        .wl_surface()
+        .and_then(|surface| with_renderer_surface_state(&surface, |s| s.buffer().is_some()))
+        .unwrap_or(false)
 }
 
 /// The app whose socket the window's client connected through.

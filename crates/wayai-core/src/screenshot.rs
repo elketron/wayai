@@ -1,4 +1,4 @@
-use crate::{Resolution, ScreenshotError};
+use crate::{Region, Resolution, Scale, ScreenshotError};
 
 /// The output's pixels as tightly packed RGBA, row by row from the top-left corner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,11 +42,68 @@ impl Screenshot {
         if x >= self.resolution.width() || y >= self.resolution.height() {
             return None;
         }
-        let index =
-            (y as usize * self.resolution.width() as usize + x as usize) * Self::BYTES_PER_PIXEL;
+        let index = self.offset(x, y);
         self.rgba[index..index + Self::BYTES_PER_PIXEL]
             .try_into()
             .ok()
+    }
+
+    /// The part of the screenshot inside `region`.
+    ///
+    /// # Errors
+    /// Returns [`ScreenshotError::RegionOutside`] if `region` does not fit in the screenshot.
+    pub fn crop(&self, region: Region) -> Result<Self, ScreenshotError> {
+        if !region.fits_in(self.resolution) {
+            return Err(ScreenshotError::RegionOutside {
+                region,
+                width: self.resolution.width(),
+                height: self.resolution.height(),
+            });
+        }
+        let row_len = region.size().width() as usize * Self::BYTES_PER_PIXEL;
+        let mut rgba = Vec::with_capacity(row_len * region.size().height() as usize);
+        for y in region.origin().y()..region.origin().y() + region.size().height() {
+            let start = self.offset(region.origin().x(), y);
+            rgba.extend_from_slice(&self.rgba[start..start + row_len]);
+        }
+        Self::new(region.size(), rgba)
+    }
+
+    /// The screenshot shrunk by `scale`, averaging the pixels each output pixel covers.
+    #[must_use]
+    pub fn downscale(&self, scale: Scale) -> Self {
+        let size = scale.apply(self.resolution);
+        let mut rgba = Vec::with_capacity(Self::byte_len(size));
+        for y in 0..size.height() {
+            let rows = source_span(y, size.height(), self.resolution.height());
+            for x in 0..size.width() {
+                let columns = source_span(x, size.width(), self.resolution.width());
+                rgba.extend_from_slice(&self.average(&columns, &rows));
+            }
+        }
+        Self {
+            resolution: size,
+            rgba,
+        }
+    }
+
+    fn average(&self, columns: &std::ops::Range<u32>, rows: &std::ops::Range<u32>) -> [u8; 4] {
+        let mut sums = [0_u64; 4];
+        for y in rows.clone() {
+            for x in columns.clone() {
+                let start = self.offset(x, y);
+                let pixel = &self.rgba[start..start + Self::BYTES_PER_PIXEL];
+                sums.iter_mut()
+                    .zip(pixel)
+                    .for_each(|(sum, &v)| *sum += u64::from(v));
+            }
+        }
+        let count = u64::from(columns.end - columns.start) * u64::from(rows.end - rows.start);
+        sums.map(|sum| u8::try_from(sum / count.max(1)).unwrap_or(u8::MAX))
+    }
+
+    fn offset(&self, x: u32, y: u32) -> usize {
+        (y as usize * self.resolution.width() as usize + x as usize) * Self::BYTES_PER_PIXEL
     }
 
     fn byte_len(resolution: Resolution) -> usize {
@@ -54,9 +111,19 @@ impl Screenshot {
     }
 }
 
+/// The source pixels covered by output pixel `index` when `source` pixels shrink to
+/// `target`. Never empty.
+fn source_span(index: u32, target: u32, source: u32) -> std::ops::Range<u32> {
+    let scaled = |i: u32| u32::try_from(u64::from(i) * u64::from(source) / u64::from(target));
+    let start = scaled(index).unwrap_or(source - 1);
+    let end = scaled(index + 1).unwrap_or(source);
+    start..end.max(start + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ScreenPoint;
 
     fn two_by_one() -> Screenshot {
         let res = Resolution::new(2, 1).unwrap();
@@ -75,6 +142,39 @@ mod tests {
         let shot = two_by_one();
         assert_eq!(shot.pixel(2, 0), None);
         assert_eq!(shot.pixel(0, 1), None);
+    }
+
+    fn halves() -> Screenshot {
+        // 4x2: left half black, right half white.
+        let res = Resolution::new(4, 2).unwrap();
+        let row = [[0, 0, 0, 255], [0, 0, 0, 255], [255; 4], [255; 4]].concat();
+        Screenshot::new(res, [row.clone(), row].concat()).unwrap()
+    }
+
+    #[test]
+    fn crop_takes_the_region() {
+        let region = Region::new(ScreenPoint::new(1, 0), Resolution::new(2, 2).unwrap());
+        let cropped = halves().crop(region).unwrap();
+        assert_eq!(cropped.resolution(), Resolution::new(2, 2).unwrap());
+        assert_eq!(cropped.pixel(0, 1), Some([0, 0, 0, 255]));
+        assert_eq!(cropped.pixel(1, 1), Some([255; 4]));
+    }
+
+    #[test]
+    fn crop_rejects_regions_outside() {
+        let region = Region::new(ScreenPoint::new(3, 0), Resolution::new(2, 2).unwrap());
+        assert!(halves().crop(region).is_err());
+    }
+
+    #[test]
+    fn downscale_averages_covered_pixels() {
+        let half = halves().downscale(Scale::new(0.5).unwrap());
+        assert_eq!(half.resolution(), Resolution::new(2, 1).unwrap());
+        assert_eq!(half.pixel(0, 0), Some([0, 0, 0, 255]));
+        assert_eq!(half.pixel(1, 0), Some([255; 4]));
+
+        let quarter = halves().downscale(Scale::new(0.25).unwrap());
+        assert_eq!(quarter.pixel(0, 0), Some([127, 127, 127, 255]));
     }
 
     #[test]

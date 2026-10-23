@@ -1,10 +1,14 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use wayai_compositor::CompositorConfig;
-use wayai_core::Resolution;
+use wayai_core::{CommandSink, Resolution};
 
 /// A Wayland compositor operated by an LLM over MCP.
 #[derive(Debug, Parser)]
@@ -14,12 +18,13 @@ struct Args {
     #[arg(long, default_value_t = Resolution::DEFAULT)]
     resolution: Resolution,
 
-    /// Address the MCP server listens on.
+    /// Address the MCP server listens on. The endpoint is `/mcp`.
     #[arg(long, default_value = "127.0.0.1:7878")]
     listen: SocketAddr,
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -28,16 +33,43 @@ fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    tracing::info!(resolution = %args.resolution, listen = %args.listen, "starting wayai");
+    let listener = TcpListener::bind(args.listen)
+        .await
+        .with_context(|| format!("could not listen on {}", args.listen))?;
     let compositor = wayai_compositor::spawn(CompositorConfig {
         resolution: args.resolution,
         socket_name: None,
     })?;
-    tracing::info!(socket = ?compositor.socket_name(), "compositor listening");
-    tracing::warn!("MCP server is not implemented yet; the compositor runs until killed");
-    // Holding the handle keeps the compositor alive until the process is killed.
-    let handle = compositor.handle().clone();
-    compositor.join()?;
-    drop(handle);
-    Ok(())
+    tracing::info!(
+        resolution = %args.resolution,
+        wayland_display = ?compositor.socket_name(),
+        "wayai ready"
+    );
+
+    let shutdown = CancellationToken::new();
+    tokio::spawn(cancel_on_signal(shutdown.clone()));
+    let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
+    let served = wayai_mcp::serve(sink, listener, shutdown).await;
+
+    tracing::info!("shutting down");
+    tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
+    served
+}
+
+/// Cancels `shutdown` on Ctrl+C or SIGTERM.
+async fn cancel_on_signal(shutdown: CancellationToken) {
+    let terminate = async {
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => terminate.recv().await,
+            Err(err) => {
+                tracing::warn!(%err, "cannot listen for SIGTERM");
+                std::future::pending().await
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate => {}
+    }
+    shutdown.cancel();
 }

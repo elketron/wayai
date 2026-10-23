@@ -1,0 +1,274 @@
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use wayai_core::{
+    AppId, Command, CommandError, CommandSink, InputAction, KeyCombo, LaunchSpec, MouseButton,
+    Region, Resolution, Scale, ScreenPoint, request,
+};
+
+use crate::image;
+use crate::params::{
+    AppIdParams, ButtonParam, ClickParams, DragParams, KeyParams, LaunchParams, LogsParams,
+    PointParams, ScreenshotParams, ScrollParams, TypeTextParams,
+};
+use crate::tool_result::{ToolResult, failure, json, text};
+use crate::views;
+
+/// Default number of log lines per stream.
+const DEFAULT_LOG_LINES: usize = 200;
+
+const INSTRUCTIONS: &str = "\
+wayai is a Wayland compositor you operate. It shows exactly one app at a time, filling the \
+whole screen, so there is no overlap, focus or window placement to reason about.
+
+Coordinates: a pixel in a full-size screenshot is the point to click. All pointer tools take \
+output pixels, origin top-left.
+
+Typical loop: launch an app, take a screenshot, act with click/type_text/key, take another \
+screenshot to check the result. If an app crashes or misbehaves, read its logs. Launching \
+another app puts it on top; when the top app exits, the one below is shown again.
+
+Your pointer and keyboard exist only inside wayai and never touch the host machine.";
+
+/// The MCP tools. One instance per MCP session; all share the compositor.
+#[derive(Clone)]
+pub struct WayaiServer {
+    sink: Arc<dyn CommandSink>,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router]
+impl WayaiServer {
+    pub fn new(sink: Arc<dyn CommandSink>) -> Self {
+        Self {
+            sink,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Screenshot of the visible app, as PNG. Full size by default, where image \
+                       pixels equal input coordinates. Includes the agent cursor once the \
+                       pointer has been used."
+    )]
+    async fn screenshot(&self, Parameters(params): Parameters<ScreenshotParams>) -> ToolResult {
+        let scale = match params.scale.map(Scale::new).transpose() {
+            Ok(scale) => scale.unwrap_or(Scale::FULL),
+            Err(err) => return failure(err),
+        };
+        let region = match params.region.map(|r| region(r.x, r.y, r.width, r.height)) {
+            Some(Ok(region)) => Some(region),
+            Some(Err(err)) => return failure(err),
+            None => None,
+        };
+        let shot = match request(self.sink.as_ref(), Command::Screenshot).await {
+            Ok(shot) => shot,
+            Err(err) => return failure(err),
+        };
+        let shot = match region.map(|region| shot.crop(region)).transpose() {
+            Ok(cropped) => cropped.unwrap_or(shot),
+            Err(err) => return failure(err),
+        };
+        let shot = shot.downscale(scale);
+        let png = image::png_base64(&shot)
+            .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+        let note = screenshot_note(shot.resolution(), scale, region);
+        Ok(CallToolResult::success(vec![
+            ContentBlock::image(png, "image/png"),
+            ContentBlock::text(note),
+        ]))
+    }
+
+    #[tool(description = "Click at a point, in output pixels.")]
+    async fn click(&self, Parameters(params): Parameters<ClickParams>) -> ToolResult {
+        let at = ScreenPoint::new(params.x, params.y);
+        let button = mouse_button(params.button);
+        let done = format!("Clicked {} at {at}.", button_name(params.button));
+        self.input(InputAction::Click { at, button }, done).await
+    }
+
+    #[tool(description = "Double-click at a point, in output pixels.")]
+    async fn double_click(&self, Parameters(params): Parameters<ClickParams>) -> ToolResult {
+        let at = ScreenPoint::new(params.x, params.y);
+        let button = mouse_button(params.button);
+        let done = format!("Double-clicked {} at {at}.", button_name(params.button));
+        self.input(InputAction::DoubleClick { at, button }, done)
+            .await
+    }
+
+    #[tool(description = "Press a button at one point, move to another in steps, release.")]
+    async fn drag(&self, Parameters(params): Parameters<DragParams>) -> ToolResult {
+        let from = ScreenPoint::new(params.from_x, params.from_y);
+        let to = ScreenPoint::new(params.to_x, params.to_y);
+        let button = mouse_button(params.button);
+        let done = format!("Dragged from {from} to {to}.");
+        self.input(InputAction::Drag { from, to, button }, done)
+            .await
+    }
+
+    #[tool(description = "Scroll with the mouse wheel at a point. dy > 0 scrolls down.")]
+    async fn scroll(&self, Parameters(params): Parameters<ScrollParams>) -> ToolResult {
+        let at = ScreenPoint::new(params.x, params.y);
+        let (dx, dy) = (params.dx, params.dy);
+        let done = format!("Scrolled dx={dx} dy={dy} at {at}.");
+        self.input(InputAction::Scroll { at, dx, dy }, done).await
+    }
+
+    #[tool(
+        name = "move",
+        description = "Move the pointer to a point without clicking (hover)."
+    )]
+    async fn move_pointer(&self, Parameters(params): Parameters<PointParams>) -> ToolResult {
+        let to = ScreenPoint::new(params.x, params.y);
+        self.input(InputAction::Move { to }, format!("Moved to {to}."))
+            .await
+    }
+
+    #[tool(description = "Type text into the visible app, as key presses.")]
+    async fn type_text(&self, Parameters(params): Parameters<TypeTextParams>) -> ToolResult {
+        let done = format!("Typed {} characters.", params.text.chars().count());
+        let action = InputAction::TypeText { text: params.text };
+        self.input(action, done).await
+    }
+
+    #[tool(description = "Press a key or key combo, e.g. \"Return\" or \"ctrl+s\".")]
+    async fn key(&self, Parameters(params): Parameters<KeyParams>) -> ToolResult {
+        let combo: KeyCombo = match params.key.parse() {
+            Ok(combo) => combo,
+            Err(err) => return failure(err),
+        };
+        let done = format!("Pressed {combo}.");
+        self.input(InputAction::Key { combo }, done).await
+    }
+
+    #[tool(
+        description = "Start an app. It goes on top of any running apps and is shown as soon as \
+                       it opens a window. Returns its id for logs, kill and restart."
+    )]
+    async fn launch(&self, Parameters(params): Parameters<LaunchParams>) -> ToolResult {
+        let spec = LaunchSpec {
+            command: params.command,
+            args: params.args,
+            env: params.env.into_iter().collect(),
+            cwd: params.cwd.map(PathBuf::from),
+        };
+        let info = request(self.sink.as_ref(), |reply| Command::Launch(spec, reply)).await;
+        app_result(info)
+    }
+
+    #[tool(description = "All apps launched this session, running or exited, oldest first.")]
+    async fn list_apps(&self) -> ToolResult {
+        match request(self.sink.as_ref(), Command::ListApps).await {
+            Ok(apps) => json(&apps.iter().map(views::app_view).collect::<Vec<_>>()),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(
+        description = "The end of an app's stdout and stderr, and its exit status. Kept after \
+                       the app exits, so crash output can still be read."
+    )]
+    async fn logs(&self, Parameters(params): Parameters<LogsParams>) -> ToolResult {
+        let id = AppId::new(params.id);
+        let lines = params.lines.unwrap_or(DEFAULT_LOG_LINES);
+        let logs = request(self.sink.as_ref(), |reply| Command::Logs {
+            id,
+            lines: Some(lines),
+            reply,
+        })
+        .await;
+        match logs {
+            Ok(logs) => text(views::logs_text(&logs, lines)),
+            Err(err) => failure(err),
+        }
+    }
+
+    #[tool(description = "Stop an app and its child processes. Waits until it has exited.")]
+    async fn kill(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+        let id = AppId::new(params.id);
+        app_result(request(self.sink.as_ref(), |reply| Command::Kill(id, reply)).await)
+    }
+
+    #[tool(
+        description = "Stop an app if it is running and start it again with the same command. \
+                       Keeps the same id; logs start fresh."
+    )]
+    async fn restart(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+        let id = AppId::new(params.id);
+        app_result(request(self.sink.as_ref(), |reply| Command::Restart(id, reply)).await)
+    }
+
+    async fn input(&self, action: InputAction, done: String) -> ToolResult {
+        match request(self.sink.as_ref(), |reply| Command::Input(action, reply)).await {
+            Ok(()) => text(done),
+            Err(err) => failure(err),
+        }
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for WayaiServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("wayai", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+fn app_result(info: Result<wayai_core::AppInfo, CommandError>) -> ToolResult {
+    match info {
+        Ok(info) => json(&views::app_view(&info)),
+        Err(err) => failure(err),
+    }
+}
+
+fn region(x: u32, y: u32, width: u32, height: u32) -> Result<Region, String> {
+    let size = Resolution::new(width, height).map_err(|err| format!("region size: {err}"))?;
+    Ok(Region::new(ScreenPoint::new(x, y), size))
+}
+
+/// Tells the agent how image pixels map back to input coordinates.
+fn screenshot_note(size: Resolution, scale: Scale, region: Option<Region>) -> String {
+    let mut note = format!("{size} screenshot.");
+    if let Some(region) = region {
+        let origin = region.origin();
+        let _ = write!(
+            note,
+            " Cropped to {region}: add ({}, {}) to image coordinates.",
+            origin.x(),
+            origin.y()
+        );
+    }
+    if scale != Scale::FULL {
+        let factor = scale.get();
+        let _ = write!(
+            note,
+            " Scaled by {factor}: divide image coordinates by {factor} before clicking."
+        );
+    }
+    if region.is_none() && scale == Scale::FULL {
+        note.push_str(" Image pixels are input coordinates.");
+    }
+    note
+}
+
+fn mouse_button(button: ButtonParam) -> MouseButton {
+    match button {
+        ButtonParam::Left => MouseButton::Left,
+        ButtonParam::Right => MouseButton::Right,
+        ButtonParam::Middle => MouseButton::Middle,
+    }
+}
+
+fn button_name(button: ButtonParam) -> &'static str {
+    match button {
+        ButtonParam::Left => "left",
+        ButtonParam::Right => "right",
+        ButtonParam::Middle => "middle",
+    }
+}

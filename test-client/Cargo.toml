@@ -18,6 +18,12 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 wayai-core.workspace = true
 wayai-compositor.workspace = true
+wayai-mcp.workspace = true
+base64.workspace = true
+png.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+tokio.workspace = true
+tokio-util.workspace = true
 
 [lints]
 workspace = true
