@@ -138,6 +138,28 @@ fn push_clicks(steps: &mut VecDeque<Step>, button: MouseButton, count: u32) {
     }
 }
 
+/// Moves the pointer straight to `to`, for the person's motion.
+pub fn jump(state: &mut State, to: ScreenPoint) -> Result<(), CommandError> {
+    let target = location(state, to)?;
+    motion(state, target);
+    Ok(())
+}
+
+/// Presses or releases `button` where the pointer is.
+pub fn button(state: &mut State, button: MouseButton, pressed: bool) {
+    let button_state = if pressed {
+        ButtonState::Pressed
+    } else {
+        ButtonState::Released
+    };
+    press(state, button, button_state);
+}
+
+/// Scrolls by wheel steps where the pointer is.
+pub fn wheel(state: &mut State, dx: i32, dy: i32) {
+    scroll(state, dx, dy);
+}
+
 /// Checks that `point` is on the output and converts it to compositor space.
 fn location(state: &State, point: ScreenPoint) -> Result<Point<f64, Logical>, CommandError> {
     if !point.is_within(state.resolution) {

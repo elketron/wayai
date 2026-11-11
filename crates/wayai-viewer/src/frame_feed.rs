@@ -3,12 +3,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
-use wayai_core::{Command, CommandSink, Screenshot, request};
+use wayai_core::{Command, CommandSink, DriveControl, Screenshot, request};
 
 use crate::frame::Frame;
 
 /// How often the screen is captured while someone is watching.
 const INTERVAL: Duration = Duration::from_millis(100);
+/// How often while a viewer drives: about 30 frames per second.
+const DRIVE_INTERVAL: Duration = Duration::from_millis(33);
 /// Recent frames kept so annotations can be stored with the frame they were drawn on.
 const KEPT_FRAMES: usize = 32;
 
@@ -22,13 +24,13 @@ pub struct FrameFeed {
 
 impl FrameFeed {
     /// Starts the capture task on the current tokio runtime.
-    pub fn start(sink: Arc<dyn CommandSink>) -> Self {
+    pub fn start(sink: Arc<dyn CommandSink>, drive: Arc<DriveControl>) -> Self {
         let (frames, _) = watch::channel(Arc::new(Frame::default()));
         let feed = Self {
             frames,
             recent: Arc::default(),
         };
-        tokio::spawn(capture(sink, feed.clone()));
+        tokio::spawn(capture(sink, drive, feed.clone()));
         feed
     }
 
@@ -56,12 +58,23 @@ impl FrameFeed {
     }
 }
 
-async fn capture(sink: Arc<dyn CommandSink>, feed: FrameFeed) {
+async fn capture(sink: Arc<dyn CommandSink>, drive: Arc<DriveControl>, feed: FrameFeed) {
     let mut previous: Option<Screenshot> = None;
     let mut seq = 0;
-    let mut ticker = tokio::time::interval(INTERVAL);
+    let mut period = INTERVAL;
+    let mut ticker = tokio::time::interval(period);
     loop {
         ticker.tick().await;
+        let wanted = if drive.is_driven() {
+            DRIVE_INTERVAL
+        } else {
+            INTERVAL
+        };
+        if wanted != period {
+            period = wanted;
+            ticker = tokio::time::interval(period);
+            ticker.tick().await;
+        }
         if feed.frames.receiver_count() == 0 {
             previous = None;
             continue;

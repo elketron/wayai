@@ -6,6 +6,15 @@ pub enum ResolutionError {
     Malformed(String),
     #[error("resolution {width}x{height} is out of range; each side must be 1..={max}")]
     OutOfRange { width: u32, height: u32, max: u32 },
+    #[error(
+        "{width}x{height} cannot be given to a running app; use even sides from {min_w}x{min_h} \
+         up to {max_w}x{max_h}, e.g. 1920x1080",
+        min_w = crate::RuntimeResolution::MIN_WIDTH,
+        min_h = crate::RuntimeResolution::MIN_HEIGHT,
+        max_w = crate::RuntimeResolution::MAX_WIDTH,
+        max_h = crate::RuntimeResolution::MAX_HEIGHT
+    )]
+    NotForRunningApp { width: u32, height: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -101,6 +110,12 @@ pub enum CommandError {
     TooManyApps { max: usize },
     #[error("no app is visible; launch one, or pass an app id")]
     NoVisibleApp,
+    #[error(
+        "a person is driving the app from the viewer and has the controls, so your input was \
+         not sent. Do not retry in a loop: use `wait`, `wait_for_change` or \
+         `wait_until_settled` until they are done (screenshots still work)"
+    )]
+    PersonHasControls,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -130,4 +145,10 @@ pub enum TouchError {
          the center right or pinch less"
     )]
     PinchOffScreen { x: u32, distance: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum PhysicalKeyError {
+    #[error("key code {0} is not one a keyboard can send; use 1..={max}", max = crate::PhysicalKey::MAX_EVDEV)]
+    OutOfRange(u16),
 }

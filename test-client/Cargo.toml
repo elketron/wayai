@@ -21,6 +21,7 @@ x11rb.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+wayai-access.workspace = true
 wayai-core.workspace = true
 wayai-compositor.workspace = true
 wayai-mcp.workspace = true

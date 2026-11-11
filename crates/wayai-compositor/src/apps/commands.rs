@@ -8,7 +8,7 @@ use rustix::process::Signal;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::wayland::socket::ListeningSocketSource;
-use wayai_core::{AppId, AppInfo, AppLogs, CommandError, LaunchSpec, Reply};
+use wayai_core::{AppId, AppInfo, AppLogs, CommandError, LaunchSpec, Reply, RuntimeResolution};
 
 use super::app::App;
 use super::exit_waiter::ExitWaiter;
@@ -87,6 +87,28 @@ pub fn switch_to(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> 
         return Err(CommandError::AppHasNoWindow(id));
     }
     state.show_visible();
+    info(state, id)
+}
+
+/// Gives a running app a new resolution: `id`, or the app the screen is sized for now. Its
+/// windows are configured to the new size as if it had been launched at it, and the output
+/// follows at once if the app is on screen.
+pub fn set_resolution(
+    state: &mut State,
+    id: Option<AppId>,
+    resolution: RuntimeResolution,
+) -> Result<AppInfo, CommandError> {
+    let id = id
+        .or_else(|| state.screen_app())
+        .ok_or(CommandError::NoVisibleApp)?;
+    let app = state.apps.get_mut(id).ok_or(CommandError::UnknownApp(id))?;
+    if !app.is_running() {
+        return Err(CommandError::AppNotRunning(id));
+    }
+    app.set_resolution(resolution.get());
+    tracing::info!(%id, %resolution, "app resized");
+    state.fit_app_windows(id);
+    state.sync_output_resolution();
     info(state, id)
 }
 

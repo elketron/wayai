@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -12,9 +12,10 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
+use wayai_access::{Access, TokenFile};
 use wayai_compositor::{CompositorConfig, RendererChoice};
 use wayai_core::RecordingName;
-use wayai_core::{AnnotationStore, CommandSink, Resolution};
+use wayai_core::{AnnotationStore, CommandSink, DriveControl, Resolution};
 use wayai_find::A11yBus;
 use wayai_mcp::{GoldenStore, Shared, TextFinder, WayaiServer};
 use wayai_record::Recorder;
@@ -22,6 +23,10 @@ use wayai_record::Recorder;
 /// A Wayland compositor operated by an LLM over MCP.
 #[derive(Debug, Parser)]
 #[command(version, about)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line switch"
+)]
 struct Args {
     /// Size of the virtual output in pixels, e.g. 1280x800.
     #[arg(long, default_value_t = Resolution::DEFAULT)]
@@ -30,6 +35,23 @@ struct Args {
     /// Address the MCP server listens on. The endpoint is `/mcp`.
     #[arg(long, default_value = "127.0.0.1:7878")]
     listen: SocketAddr,
+
+    /// The file that holds the token MCP clients and the viewer must present. Created on
+    /// first start, readable by its owner only. Defaults to wayai/token in the XDG data
+    /// directory, usually ~/.local/share.
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+
+    /// Let any request that reaches the listening address in, without the token. Only for
+    /// setups that isolate wayai some other way: MCP can run any command as this user.
+    /// Requests from web pages of another origin are still refused.
+    #[arg(long)]
+    no_auth: bool,
+
+    /// Print the viewer's address with the token for these options (--listen, --token-file,
+    /// --no-auth) and exit. Open it in a browser to watch the session.
+    #[arg(long, conflicts_with_all = ["replay", "record"])]
+    print_url: bool,
 
     /// Do not start Xwayland; only native Wayland apps can run.
     #[arg(long)]
@@ -64,6 +86,11 @@ struct Args {
     #[arg(long)]
     no_a11y: bool,
 
+    /// Do not let a person drive apps from the viewer: no Drive button, and the server
+    /// ignores input from the page.
+    #[arg(long)]
+    no_drive: bool,
+
     /// Tesseract language for finding text by OCR.
     #[arg(long, default_value = "eng")]
     ocr_lang: String,
@@ -94,16 +121,20 @@ async fn main() -> Result<ExitCode> {
         .init();
 
     let args = Args::parse();
+    if args.print_url {
+        print_url(&args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let renderer = renderer_choice(args.renderer, args.render_node.clone())?;
     let goldens = GoldenStore::new(
         args.goldens
             .clone()
-            .map_or_else(|| data_dir("goldens"), Ok)?,
+            .map_or_else(|| data_dir("goldens", "goldens"), Ok)?,
     );
     let recorder = Recorder::new(
         args.recordings
             .clone()
-            .map_or_else(|| data_dir("recordings"), Ok)?,
+            .map_or_else(|| data_dir("recordings", "recordings"), Ok)?,
     );
     // Kept alive until wayai exits; apps launched in it publish their accessibility trees
     // there.
@@ -150,8 +181,71 @@ fn start_a11y(disabled: bool) -> Option<A11yBus> {
     }
 }
 
+/// What `serve` hands to the MCP server and the viewer.
+struct Served {
+    goldens: GoldenStore,
+    recorder: Recorder,
+    finder: TextFinder,
+    access: Access,
+}
+
+/// The token file `--token-file` names, or `$XDG_DATA_HOME/wayai/token`.
+fn token_file(args: &Args) -> Result<TokenFile> {
+    let path = args
+        .token_file
+        .clone()
+        .map_or_else(|| data_dir("token", "token-file"), Ok)?;
+    Ok(TokenFile::new(path))
+}
+
+/// Who may use the listener: holders of the token in the token file (made on first start),
+/// or with `--no-auth` anyone who reaches it. Logs where the token is, never the token.
+fn access(args: &Args) -> Result<Access> {
+    if args.no_auth {
+        tracing::warn!(
+            "--no-auth: anyone who can reach {} can run commands as this user through MCP \
+             and drive apps through the viewer; only web pages of another origin are refused",
+            args.listen
+        );
+        return Ok(Access::open());
+    }
+    let file = token_file(args)?;
+    let token = file.load_or_create()?;
+    tracing::info!(
+        token_file = %file.path().display(),
+        "token required: MCP clients send `Authorization: Bearer <contents of the token \
+         file>`; `wayai --print-url` prints the viewer address to open in a browser"
+    );
+    Ok(Access::with_token(token, file.path())?)
+}
+
+/// `--print-url`: the viewer's address on stdout, with the token unless `--no-auth`.
+fn print_url(args: &Args) -> Result<()> {
+    let mut url = format!("http://{}/view", reachable(args.listen));
+    if !args.no_auth {
+        let token = token_file(args)?.load_or_create()?;
+        url.push_str("?token=");
+        url.push_str(token.expose());
+    }
+    writeln!(std::io::stdout().lock(), "{url}")?;
+    Ok(())
+}
+
+/// The address a browser on this machine uses for `listen`: itself, or loopback when wayai
+/// listens on every address.
+fn reachable(listen: SocketAddr) -> SocketAddr {
+    let ip = match listen.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, listen.port())
+}
+
 /// The normal mode: the compositor plus MCP and the viewer, until a signal.
 async fn run(args: Args, session: Session) -> Result<()> {
+    // First, so a token file that cannot be used stops wayai before anything starts.
+    let access = access(&args)?;
     let Session {
         renderer,
         goldens,
@@ -183,16 +277,13 @@ async fn run(args: Args, session: Session) -> Result<()> {
         let dir = recorder.start(name, Arc::clone(&sink), args.resolution, Vec::new())?;
         tracing::info!(dir = %dir.display(), "recording");
     }
-    let served = serve(
-        sink,
+    let served = Served {
         goldens,
         recorder,
         finder,
-        &args.ocr_lang,
-        listener,
-        shutdown,
-    )
-    .await;
+        access,
+    };
+    let served = serve(sink, served, &args, listener, shutdown).await;
 
     tracing::info!("shutting down");
     tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
@@ -210,16 +301,21 @@ fn renderer_choice(renderer: RendererArg, node: Option<PathBuf>) -> Result<Rende
     }
 }
 
-/// Serves the MCP endpoint and the browser viewer together until `shutdown`.
+/// Serves the MCP endpoint and the browser viewer together, behind the access check, until
+/// `shutdown`.
 async fn serve(
     sink: Arc<dyn CommandSink>,
-    goldens: GoldenStore,
-    recorder: Recorder,
-    finder: TextFinder,
-    ocr_lang: &str,
+    served: Served,
+    args: &Args,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> Result<()> {
+    let Served {
+        goldens,
+        recorder,
+        finder,
+        access,
+    } = served;
     let address = listener.local_addr()?;
     let loopback_only = address.ip().is_loopback();
     if !loopback_only {
@@ -227,20 +323,25 @@ async fn serve(
     }
     let annotations = Arc::new(AnnotationStore::default());
     tracing::info!(dir = %goldens.dir().display(), "golden screenshots");
+    let drive = Arc::new(DriveControl::new(!args.no_drive));
     let shared = Shared {
         sink: Arc::clone(&sink),
         annotations: Arc::clone(&annotations),
         goldens: Arc::new(goldens),
         recorder: recorder.clone(),
+        drive: Arc::clone(&drive),
         finder,
     };
-    let app = wayai_mcp::router(shared, loopback_only, &shutdown).merge(wayai_viewer::router(
+    let routes = wayai_mcp::router(shared, loopback_only, &shutdown).merge(wayai_viewer::router(
         sink,
         annotations,
         recorder.clone(),
-        ocr_lang,
+        drive,
+        &args.ocr_lang,
         loopback_only,
     ));
+    // The one check of origin and token, in front of MCP and the viewer alike.
+    let app = access.protect(routes);
     tracing::info!(
         mcp = %format!("http://{address}/mcp"),
         viewer = %format!("http://{address}/view"),
@@ -284,6 +385,7 @@ async fn replay(args: &Args, session: Session, name: &str) -> Result<ExitCode> {
         annotations: Arc::new(AnnotationStore::default()),
         goldens: Arc::new(goldens),
         recorder,
+        drive: Arc::new(DriveControl::new(false)),
         finder,
     });
     let result = server.run_replay(name.as_str()).await;
@@ -306,13 +408,14 @@ async fn replay(args: &Args, session: Session, name: &str) -> Result<ExitCode> {
     })
 }
 
-/// `$XDG_DATA_HOME/wayai/<sub>`, or `~/.local/share/wayai/<sub>`.
-fn data_dir(sub: &str) -> Result<PathBuf> {
+/// `$XDG_DATA_HOME/wayai/<sub>`, or `~/.local/share/wayai/<sub>`. `flag` is the option that
+/// names the place instead.
+fn data_dir(sub: &str, flag: &str) -> Result<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .with_context(|| format!("neither XDG_DATA_HOME nor HOME is set; pass --{sub}"))?;
+        .with_context(|| format!("neither XDG_DATA_HOME nor HOME is set; pass --{flag}"))?;
     Ok(data.join("wayai").join(sub))
 }
 

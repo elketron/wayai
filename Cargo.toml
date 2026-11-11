@@ -15,11 +15,13 @@ wayai-mcp = { path = "crates/wayai-mcp" }
 wayai-record = { path = "crates/wayai-record" }
 wayai-find = { path = "crates/wayai-find" }
 wayai-viewer = { path = "crates/wayai-viewer" }
+wayai-access = { path = "crates/wayai-access" }
 
 anyhow = "1.0.104"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
+getrandom = "0.4.3"
 jpeg-decoder = "0.3.2"
 jpeg-encoder = "0.7.1"
 clap = { version = "4.6.7", features = ["derive"] }

@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use crate::{
-    AppId, AppInfo, AppLogs, CommandError, FrameStats, InputAction, LaunchSpec, Screenshot,
+    AppId, AppInfo, AppLogs, CommandError, FrameStats, InputAction, LaunchSpec, PersonInput,
+    RuntimeResolution, Screenshot,
 };
 
 /// Where the compositor sends the result of a [`Command`].
@@ -17,6 +18,9 @@ pub enum Command {
     CleanScreenshot(Reply<Screenshot>),
     /// Inject pointer or keyboard input as the agent. Never touches the host's real devices.
     Input(InputAction, Reply<()>),
+    /// Inject one device event from the person driving in the viewer, on the same pointer
+    /// and keyboard as the agent's input.
+    PersonInput(PersonInput, Reply<()>),
     /// Start an app on top of the stack. Replies once the process is spawned, before it has
     /// necessarily drawn anything.
     Launch(LaunchSpec, Reply<AppInfo>),
@@ -35,6 +39,14 @@ pub enum Command {
     Kill(AppId, Reply<AppInfo>),
     /// Stop an app if it is running, then start it again with the same id and spec.
     Restart(AppId, Reply<AppInfo>),
+    /// Give a running app a new resolution: the given one, or the one the screen shows now
+    /// if `None`. Its windows are configured to the new size, and if it is on screen the
+    /// output switches at once.
+    SetResolution {
+        app: Option<AppId>,
+        resolution: RuntimeResolution,
+        reply: Reply<AppInfo>,
+    },
     /// How an app has been drawing: the given one, or the visible one if `None`.
     FrameStats(Option<AppId>, Reply<FrameStats>),
     /// How long the screen has gone without a change: no frame from the visible app that

@@ -6,10 +6,7 @@ mod support;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -18,7 +15,7 @@ use wayai_compositor::RunningCompositor;
 use wayai_core::{AnnotationStore, CommandSink};
 use wayai_record::Recorder;
 
-type Client = RunningService<RoleClient, ClientConfig>;
+type Client = support::McpClient;
 
 struct Session {
     compositor: RunningCompositor,
@@ -35,14 +32,17 @@ async fn session() -> Session {
     let store = Arc::new(AnnotationStore::default());
     let shared = support::shared(Arc::clone(&sink), Arc::clone(&store));
     let recorder = shared.recorder.clone();
+    let drive = Arc::clone(&shared.drive);
     let shutdown = CancellationToken::new();
     let app = wayai_mcp::router(shared, true, &shutdown).merge(wayai_viewer::router(
         sink,
         store,
         recorder.clone(),
+        drive,
         "eng",
         true,
     ));
+    let app = support::access().protect(app);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a loopback port is free");
@@ -55,12 +55,7 @@ async fn session() -> Session {
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
     });
-    let client = ClientConfig::default()
-        .serve(StreamableHttpClientTransport::from_uri(format!(
-            "http://{address}/mcp"
-        )))
-        .await
-        .expect("the MCP client connects");
+    let client = support::mcp_client(format!("http://{address}/mcp")).await;
     Session {
         compositor,
         client,
@@ -92,8 +87,9 @@ fn text_of(result: &CallToolResult) -> String {
 /// A plain HTTP/1.1 request to the viewer; returns the status line and the body bytes.
 async fn http(address: SocketAddr, method: &str, path: &str, body: &str) -> (String, Vec<u8>) {
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        support::bearer(),
         body.len()
     );
     let mut stream = tokio::net::TcpStream::connect(address)
@@ -207,7 +203,7 @@ async fn a_recorded_session_can_be_watched_and_replays_cleanly() {
         "{status}"
     );
     let (_, page) = http(session.address, "GET", "/view/recordings", "").await;
-    assert!(String::from_utf8_lossy(&page).contains("/view/recordings/popup"));
+    assert!(String::from_utf8_lossy(&page).contains("href=\"recordings/popup\""));
 
     let refused = call(&session.client, "replay", json!({"name": "popup"})).await;
     assert!(

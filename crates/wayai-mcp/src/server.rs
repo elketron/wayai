@@ -12,9 +12,9 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json as json_value};
 use wayai_core::{
-    AnnotationStore, AppId, Command, CommandError, CommandSink, GoldenName, InputAction, KeyCombo,
-    LaunchSpec, MouseButton, RecordingName, Region, Resolution, Scale, ScreenPoint, TouchGesture,
-    request, visual_diff,
+    AnnotationStore, AppId, Command, CommandError, CommandSink, DriveControl, GoldenName,
+    InputAction, KeyCombo, LaunchSpec, MouseButton, RecordingName, Region, Resolution,
+    RuntimeResolution, Scale, ScreenPoint, TouchGesture, request, visual_diff,
 };
 use wayai_record::{Recorder, ToolCallRecord};
 
@@ -27,8 +27,8 @@ use crate::params::{
     AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, ClickTextParams,
     DragParams, FindTextParams, FrameStatsParams, KeyParams, LaunchParams, LogsParams, PinchParams,
     PointParams, RecordingParams, ReplayParams, ReplyAnnotationParams, SaveGoldenParams,
-    ScreenshotParams, ScrollParams, SourceParam, SwipeParams, TypeTextParams, WaitForChangeParams,
-    WaitParams, WaitUntilSettledParams,
+    ScreenshotParams, ScrollParams, SetResolutionParams, SourceParam, SwipeParams, TypeTextParams,
+    WaitForChangeParams, WaitParams, WaitUntilSettledParams,
 };
 use crate::replay::{self, ReplayOptions, ReplayReport};
 use crate::shared::Shared;
@@ -80,6 +80,13 @@ annotations are waiting, call `annotations` to read them; screenshots show unrea
 red unless you pass annotations: false. Answer with `reply_annotation`: the person sees your \
 message in the viewer; resolve the batch once you have dealt with it.
 
+A person can also take the controls in the viewer (Drive). While they have them, your input \
+tools are refused with an error saying so: wait with wait, wait_for_change or \
+wait_until_settled instead of retrying; screenshots and other read-only tools keep working. \
+When they are done, the next tool result tells you, and you should look at the screen again. \
+They may also resize the screen to fit their window; the next tool result then gives the new \
+size.
+
 Your pointer and keyboard exist only inside wayai and never touch the host machine.";
 
 /// The MCP tools. One instance per MCP session; all share the compositor.
@@ -89,6 +96,7 @@ pub struct WayaiServer {
     annotations: Arc<AnnotationStore>,
     goldens: Arc<GoldenStore>,
     recorder: Recorder,
+    drive: Arc<DriveControl>,
     finder: TextFinder,
     tool_router: ToolRouter<Self>,
 }
@@ -102,6 +110,7 @@ impl WayaiServer {
             annotations: shared.annotations,
             goldens: shared.goldens,
             recorder: shared.recorder,
+            drive: shared.drive,
             finder: shared.finder,
             tool_router: Self::tool_router(),
         }
@@ -403,6 +412,32 @@ impl WayaiServer {
     async fn switch_to(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
         let id = AppId::new(params.id);
         app_result(request(self.sink.as_ref(), |reply| Command::SwitchTo(id, reply)).await)
+    }
+
+    #[tool(
+        description = "Give a running app (the visible one by default) a new screen size, \
+                       e.g. \"1920x1080\": its windows are resized as if it had been launched \
+                       at that size, and if it is visible the screen, screenshots and input \
+                       coordinates switch to it at once. Take a screenshot afterwards. Returns \
+                       the app."
+    )]
+    async fn set_resolution(
+        &self,
+        Parameters(params): Parameters<SetResolutionParams>,
+    ) -> ToolResult {
+        let resolution = match params.resolution.parse::<RuntimeResolution>() {
+            Ok(resolution) => resolution,
+            Err(err) => return failure(err),
+        };
+        let app = params.app.map(AppId::new);
+        app_result(
+            request(self.sink.as_ref(), |reply| Command::SetResolution {
+                app,
+                resolution,
+                reply,
+            })
+            .await,
+        )
     }
 
     #[tool(description = "Stop an app and its child processes. Waits until it has exited.")]
@@ -860,6 +895,7 @@ impl WayaiServer {
             "type_text" => run!(type_text),
             "key" => run!(key),
             "switch_to" => run!(switch_to),
+            "set_resolution" => run!(set_resolution),
             "kill" => run!(kill),
             "restart" => run!(restart),
             "wait" => run!(wait),
@@ -926,6 +962,9 @@ impl WayaiServer {
     }
 
     async fn input(&self, action: InputAction, done: String) -> ToolResult {
+        if self.drive.is_driven() {
+            return failure(CommandError::PersonHasControls);
+        }
         match request(self.sink.as_ref(), |reply| Command::Input(action, reply)).await {
             Ok(()) => text(done),
             Err(err) => failure(err),
@@ -935,7 +974,8 @@ impl WayaiServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for WayaiServer {
-    /// Runs the tool, then tells the agent about annotations it has not read yet.
+    /// Runs the tool, then tells the agent about annotations it has not read yet and, once
+    /// each, that a person drove the app or resized the screen from the viewer.
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -957,6 +997,16 @@ impl ServerHandler for WayaiServer {
             result
                 .content
                 .push(ContentBlock::text(unread_note(&unread)));
+        }
+        if let CallToolResponse::Complete(result) = &mut response
+            && self.drive.take_notice()
+        {
+            result.content.push(ContentBlock::text(DRIVE_NOTICE));
+        }
+        if let CallToolResponse::Complete(result) = &mut response
+            && let Some(size) = self.drive.take_resize_notice()
+        {
+            result.content.push(ContentBlock::text(resize_notice(size)));
         }
         Ok(response)
     }
@@ -1060,6 +1110,18 @@ fn verdict_result(expected: &Expectation<'_>, verdict: Verdict) -> ToolResult {
             ]))
         }
     }
+}
+
+/// Added to the first tool result after a person's Drive mode ended.
+const DRIVE_NOTICE: &str = "A person drove the app from the viewer since your last action, so \
+the screen and the app's state may have changed. Take a screenshot and look again before acting.";
+
+/// Added to the first tool result after a person resized the screen from the viewer.
+fn resize_notice(size: Resolution) -> String {
+    format!(
+        "The person resized the screen to {size} from the viewer; screenshots and input \
+         coordinates now use that size. Take a screenshot before acting."
+    )
 }
 
 fn unread_note(unread: &[u32]) -> String {

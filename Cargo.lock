@@ -2109,6 +2109,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "wayai-access",
  "wayai-compositor",
  "wayai-core",
  "wayai-find",
@@ -2578,12 +2579,22 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "wayai-access",
  "wayai-compositor",
  "wayai-core",
  "wayai-find",
  "wayai-mcp",
  "wayai-record",
  "wayai-viewer",
+]
+
+[[package]]
+name = "wayai-access"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.3",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2635,6 +2646,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "wayai-access",
  "wayai-core",
  "wayai-find",
  "wayai-record",

@@ -79,6 +79,11 @@ impl App {
         self.resolution
     }
 
+    /// Gives the app a new output size; also what a restart keeps.
+    pub fn set_resolution(&mut self, resolution: Resolution) {
+        self.resolution = resolution;
+    }
+
     pub fn socket(&self) -> &OsStr {
         &self.socket
     }

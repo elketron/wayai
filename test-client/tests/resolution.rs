@@ -5,7 +5,11 @@ mod support;
 
 use test_client::event::ClientEvent;
 use test_client::pattern;
-use wayai_core::{CommandError, InputAction, LaunchSpec, MouseButton, Resolution, ScreenPoint};
+use wayai_compositor::CompositorHandle;
+use wayai_core::{
+    AppId, AppInfo, Command, CommandError, InputAction, LaunchSpec, MouseButton, Resolution,
+    RuntimeResolution, ScreenPoint, request_blocking,
+};
 
 fn portrait() -> Resolution {
     Resolution::new(120, 240).expect("portrait size is in range")
@@ -107,4 +111,160 @@ fn output_switches_at_launch_and_back_when_no_window_appears() {
     assert_eq!(during, portrait());
     let session = Resolution::new(320, 200).unwrap();
     support::wait_for_screenshot(handle, |shot| shot.resolution() == session);
+}
+
+fn resize(
+    handle: &CompositorHandle,
+    app: Option<AppId>,
+    width: u32,
+    height: u32,
+) -> Result<AppInfo, CommandError> {
+    let resolution = RuntimeResolution::new(width, height).expect("test sizes are allowed");
+    request_blocking(handle, |reply| Command::SetResolution {
+        app,
+        resolution,
+        reply,
+    })
+}
+
+/// Waits until the screen is `width` x `height` with the test pattern drawn to its corner.
+fn wait_for_pattern(handle: &CompositorHandle, width: u32, height: u32) {
+    let size = Resolution::new(width, height).expect("test sizes are in range");
+    // Until the client has drawn at the new size, its old buffer shows at (0, 0).
+    support::wait_for_screenshot(handle, |shot| {
+        shot.resolution() == size
+            && shot.pixel(width - 1, height - 1) == Some(pattern::BOTTOM_RIGHT)
+            && shot.pixel(width / 2 - 1, height / 2 - 1) == Some(pattern::TOP_LEFT)
+            && shot.pixel(width / 2, height / 2) == Some(pattern::BOTTOM_RIGHT)
+    });
+}
+
+/// Clicks at (x, y) and checks the app received the press at exactly that pixel.
+fn click_lands(handle: &CompositorHandle, app: AppId, x: u32, y: u32) {
+    let at = ScreenPoint::new(x, y);
+    let button = MouseButton::Left;
+    support::input(handle, InputAction::Click { at, button }).expect("the point is on screen");
+    let events = support::app_events_until(handle, app, |e| {
+        matches!(e, ClientEvent::Button { pressed: true, x: px, y: py, .. }
+            if (*px - f64::from(x)).abs() < 0.5 && (*py - f64::from(y)).abs() < 0.5)
+    });
+    assert!(!events.is_empty());
+}
+
+#[test]
+fn a_running_app_is_resized_and_input_follows() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let app = support::launch(handle, support::test_client_spec()).unwrap();
+    support::app_events_until(handle, app.id, |e| matches!(e, ClientEvent::KeyboardEnter));
+
+    let resized = resize(handle, None, 640, 400).unwrap();
+
+    assert_eq!(resized.id, app.id, "the visible app is resized by default");
+    assert_eq!(resized.resolution, Resolution::new(640, 400).unwrap());
+    // The client draws on every configure, at the size it was given.
+    support::app_events_until(handle, app.id, |e| {
+        matches!(
+            e,
+            ClientEvent::Drew {
+                width: 640,
+                height: 400
+            }
+        )
+    });
+    wait_for_pattern(handle, 640, 400);
+    click_lands(handle, app.id, 600, 380);
+    let listed = support::wait_for_app(handle, app.id, |app| app.size == Some((640, 400)));
+    assert_eq!(listed.resolution, Resolution::new(640, 400).unwrap());
+
+    // Smaller again: a point the old size allowed is now outside.
+    resize(handle, Some(app.id), 400, 300).unwrap();
+    wait_for_pattern(handle, 400, 300);
+    let at = ScreenPoint::new(500, 100);
+    let outside = support::input(
+        handle,
+        InputAction::Click {
+            at,
+            button: MouseButton::Left,
+        },
+    );
+    assert!(matches!(
+        outside,
+        Err(CommandError::PointOutsideOutput {
+            width: 400,
+            height: 300,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn switching_between_apps_keeps_each_resolution_after_a_resize() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let desktop = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, desktop.id, |app| app.visible);
+    let phone = support::launch(
+        handle,
+        with_resolution(support::test_client_spec(), portrait()),
+    )
+    .unwrap();
+    support::wait_for_app(handle, phone.id, |app| app.visible);
+
+    // Resizing the app behind does not touch the screen.
+    resize(handle, Some(desktop.id), 640, 400).unwrap();
+    wait_for_pattern(handle, 120, 240);
+
+    support::switch_to(handle, desktop.id).unwrap();
+    wait_for_pattern(handle, 640, 400);
+    click_lands(handle, desktop.id, 630, 390);
+
+    support::switch_to(handle, phone.id).unwrap();
+    wait_for_pattern(handle, 120, 240);
+    click_lands(handle, phone.id, 100, 200);
+}
+
+#[test]
+fn resizing_needs_a_running_app() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+
+    assert_eq!(
+        resize(handle, None, 640, 400),
+        Err(CommandError::NoVisibleApp)
+    );
+    let app = support::launch(handle, support::shell("exit 0")).unwrap();
+    support::wait_for_exit(handle, app.id);
+    assert_eq!(
+        resize(handle, Some(app.id), 640, 400),
+        Err(CommandError::AppNotRunning(app.id))
+    );
+    assert_eq!(
+        support::screenshot(handle).resolution(),
+        Resolution::new(320, 200).unwrap()
+    );
+}
+
+#[test]
+fn an_x11_app_is_resized_too() {
+    let compositor = support::compositor_with_xwayland(320, 200);
+    let handle = compositor.handle();
+    let spec = support::spec(env!("CARGO_BIN_EXE_test-client-x11"), &[]);
+    let app = support::launch(handle, spec).unwrap();
+    support::app_events_until(handle, app.id, |e| matches!(e, ClientEvent::KeyboardEnter));
+    wait_for_pattern(handle, 320, 200);
+
+    resize(handle, None, 640, 400).unwrap();
+
+    support::app_events_until(handle, app.id, |e| {
+        matches!(
+            e,
+            ClientEvent::Drew {
+                width: 640,
+                height: 400
+            }
+        )
+    });
+    wait_for_pattern(handle, 640, 400);
+    click_lands(handle, app.id, 600, 380);
 }

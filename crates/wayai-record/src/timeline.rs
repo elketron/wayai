@@ -45,6 +45,9 @@ pub enum TimelineEvent {
         marks: usize,
         comments: Vec<String>,
     },
+    /// The person drove the app from the viewer, from `t_ms` on (until their Drive mode
+    /// ended). Their input is not recorded, so a replay cannot repeat it.
+    PersonDrove { t_ms: u64 },
 }
 
 /// A whole recording, as read back.

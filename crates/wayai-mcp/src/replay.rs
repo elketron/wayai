@@ -18,8 +18,9 @@ use crate::{image, wait};
 
 /// After these tools, the replay waits for the screen to settle before going on, instead of
 /// copying the agent's own pauses.
-const PACED: [&str; 14] = [
+const PACED: [&str; 15] = [
     "launch",
+    "set_resolution",
     "click",
     "double_click",
     "drag",
@@ -94,6 +95,17 @@ pub async fn run(
              without them.",
             timeline.meta.apps_at_start.join(", ")
         ));
+    }
+    if timeline
+        .events
+        .iter()
+        .any(|event| matches!(event, TimelineEvent::PersonDrove { .. }))
+    {
+        report.notes.push(
+            "A person drove the app from the viewer during this recording; their input is not \
+             recorded, so the replay cannot repeat it and later checks may fail."
+                .to_owned(),
+        );
     }
     // Recorded app ids, mapped to the ids the same launches get now.
     let mut ids: HashMap<u64, u64> = HashMap::new();
@@ -234,19 +246,19 @@ fn load_checkpoint(root: &Path, name: &RecordingName, path: &str) -> Result<Gold
     })
 }
 
-/// `args` with a recorded app `id` replaced by the id the same app has now.
+/// `args` with a recorded app id (`id`, or `app` for `set_resolution`) replaced by the id
+/// the same app has now.
 fn remap_ids(tool: &str, mut args: Value, ids: &HashMap<u64, u64>) -> Value {
-    if !matches!(
-        tool,
-        "kill" | "restart" | "switch_to" | "logs" | "frame_stats"
-    ) {
-        return args;
-    }
-    let Some(id) = args.get("id").and_then(Value::as_u64) else {
+    let key = match tool {
+        "kill" | "restart" | "switch_to" | "logs" | "frame_stats" => "id",
+        "set_resolution" => "app",
+        _ => return args,
+    };
+    let Some(id) = args.get(key).and_then(Value::as_u64) else {
         return args;
     };
     if let Some(now) = ids.get(&id) {
-        args["id"] = Value::from(*now);
+        args[key] = Value::from(*now);
     }
     args
 }

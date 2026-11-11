@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+wayai-access.workspace = true
 wayai-core.workspace = true
 wayai-compositor.workspace = true
 wayai-mcp.workspace = true

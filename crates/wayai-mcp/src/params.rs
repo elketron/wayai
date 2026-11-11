@@ -137,6 +137,15 @@ pub struct LaunchParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetResolutionParams {
+    /// New screen size for the app, as `WIDTHxHEIGHT`, e.g. "1920x1080". Both sides even,
+    /// from 320x200 up to 3840x2160.
+    pub resolution: String,
+    /// App id as returned by `launch` or `list_apps` (default: the visible app).
+    pub app: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct AppIdParams {
     /// App id as returned by `launch` or `list_apps`.
     pub id: u32,

@@ -8,6 +8,8 @@ mod app;
 mod app_id;
 mod command;
 mod command_sink;
+mod drive_control;
+mod drive_session;
 mod error;
 mod file_name;
 mod finger_path;
@@ -15,11 +17,14 @@ mod frame_stats;
 mod golden_name;
 mod input;
 mod key_combo;
+mod person_input;
+mod physical_key;
 mod raster;
 mod recording_name;
 mod region;
 mod request;
 mod resolution;
+mod runtime_resolution;
 mod scale;
 mod screen_diff;
 mod screen_point;
@@ -34,19 +39,24 @@ pub use app::{AppInfo, AppLogs, AppStatus, LaunchSpec};
 pub use app_id::AppId;
 pub use command::{Command, Reply};
 pub use command_sink::CommandSink;
+pub use drive_control::DriveControl;
+pub use drive_session::DriveSession;
 pub use error::{
-    AnnotationError, CommandError, KeyComboError, NameError, ResolutionError, ScaleError,
-    ScreenshotError, TouchError,
+    AnnotationError, CommandError, KeyComboError, NameError, PhysicalKeyError, ResolutionError,
+    ScaleError, ScreenshotError, TouchError,
 };
 pub use finger_path::FingerPath;
 pub use frame_stats::FrameStats;
 pub use golden_name::GoldenName;
 pub use input::{InputAction, Modifier, MouseButton};
 pub use key_combo::KeyCombo;
+pub use person_input::PersonInput;
+pub use physical_key::PhysicalKey;
 pub use recording_name::RecordingName;
 pub use region::Region;
 pub use request::{request, request_blocking};
 pub use resolution::Resolution;
+pub use runtime_resolution::RuntimeResolution;
 pub use scale::Scale;
 pub use screen_diff::ScreenDiff;
 pub use screen_point::ScreenPoint;
