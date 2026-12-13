@@ -13,6 +13,7 @@ use crate::timeline::{FrameEntry, RecordingMeta, RecordingSummary, TimelineEvent
 /// A recording in progress: its open files and counters.
 #[derive(Debug)]
 pub struct Session {
+    run_id: u64,
     name: RecordingName,
     dir: PathBuf,
     started: Instant,
@@ -28,6 +29,7 @@ pub struct Session {
 
 impl Session {
     pub fn create(
+        run_id: u64,
         name: RecordingName,
         dir: PathBuf,
         meta: RecordingMeta,
@@ -41,6 +43,7 @@ impl Session {
         let events = append_file(&dir.join("events.jsonl"))?;
         let frames = append_file(&dir.join("frames.jsonl"))?;
         Ok(Self {
+            run_id,
             name,
             dir,
             started: Instant::now(),
@@ -52,6 +55,10 @@ impl Session {
             checkpoint_count: 0,
             cancel,
         })
+    }
+
+    pub fn run_id(&self) -> u64 {
+        self.run_id
     }
 
     pub fn name(&self) -> &RecordingName {

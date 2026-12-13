@@ -14,5 +14,6 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
-    X11Client::connect(options::from_args()?.clipboard)?.run()
+    let opts = options::from_args()?;
+    X11Client::connect(opts.clipboard, opts.x11_secondary)?.run()
 }

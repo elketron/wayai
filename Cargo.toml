@@ -10,6 +10,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 wayai-core = { path = "crates/wayai-core" }
+wayai-sessions = { path = "crates/wayai-sessions" }
 wayai-compositor = { path = "crates/wayai-compositor" }
 wayai-mcp = { path = "crates/wayai-mcp" }
 wayai-record = { path = "crates/wayai-record" }
@@ -34,7 +35,7 @@ smithay = { version = "0.7.0", default-features = false, features = ["backend_dr
 smithay-client-toolkit = "0.21.1"
 gbm = { version = "0.18.0", default-features = false }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "net", "signal"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "net", "signal", "time"] }
 tokio-tungstenite = "0.29.0"
 tokio-util = "0.7.20"
 tracing = "0.1.44"

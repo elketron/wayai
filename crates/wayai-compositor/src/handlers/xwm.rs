@@ -11,7 +11,7 @@ use smithay::wayland::selection::primary_selection::{
     clear_primary_selection, current_primary_selection_userdata, request_primary_client_selection,
     set_primary_selection,
 };
-use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
+use smithay::xwayland::xwm::{Reorder, ResizeEdge, WmWindowType, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XwmHandler};
 
 use crate::state::State;
@@ -43,12 +43,32 @@ impl XwmHandler for State {
             .and_then(|clients| clients.pid_of(surface.window_id()))
             .or_else(|| surface.pid());
         let app = pid.and_then(|pid| apps::owner_of_pid(&self.apps, pid));
+        let window_type = surface.window_type();
         tracing::debug!(
             window = surface.window_id(),
             ?pid,
             ?app,
+            ?window_type,
+            transient_for = ?surface.is_transient_for(),
+            title = %surface.title(),
+            geometry = ?surface.geometry(),
             "X11 window mapped"
         );
+        if is_auxiliary_window(&surface) {
+            let _ = surface.configure(None);
+            tracing::debug!(
+                window = surface.window_id(),
+                ?window_type,
+                "kept auxiliary X11 window off the main stack"
+            );
+            return;
+        }
+        if is_overlay_window(&surface) {
+            let _ = surface.configure(None);
+            self.windows.add_overlay(Window::new_x11_window(surface));
+            self.show_visible();
+            return;
+        }
         let _ = surface.set_fullscreen(true);
         if let Err(err) = surface.configure(self.output_rect(app)) {
             tracing::warn!(%err, "could not configure X11 window");
@@ -79,18 +99,23 @@ impl XwmHandler for State {
         }
     }
 
-    /// Managed windows stay fullscreen whatever they ask for.
+    /// Managed stack windows stay fullscreen whatever they ask for; auxiliary and popup
+    /// windows keep their own geometry.
     fn configure_request(
         &mut self,
         _: XwmId,
         surface: X11Surface,
-        _: Option<i32>,
-        _: Option<i32>,
-        _: Option<u32>,
-        _: Option<u32>,
+        x: Option<i32>,
+        y: Option<i32>,
+        width: Option<u32>,
+        height: Option<u32>,
         _: Option<Reorder>,
     ) {
         if surface.is_override_redirect() {
+            return;
+        }
+        if is_auxiliary_window(&surface) || is_overlay_window(&surface) {
+            let _ = surface.configure(requested_rect(&surface, x, y, width, height));
             return;
         }
         let app = self
@@ -172,4 +197,54 @@ impl XwmHandler for State {
             }
         }
     }
+}
+
+/// Floating toolboxes, side panels and notifications (such as the Android emulator's side
+/// toolbar) are not main app windows: forcing them fullscreen would replace the app on screen.
+fn is_auxiliary_window(surface: &X11Surface) -> bool {
+    matches!(
+        surface.window_type(),
+        Some(
+            WmWindowType::Utility
+                | WmWindowType::Toolbar
+                | WmWindowType::Splash
+                | WmWindowType::Notification
+        )
+    )
+}
+
+/// Managed X11 menus and tooltips float above the visible window at their own geometry.
+fn is_overlay_window(surface: &X11Surface) -> bool {
+    matches!(
+        surface.window_type(),
+        Some(
+            WmWindowType::Menu
+                | WmWindowType::DropdownMenu
+                | WmWindowType::PopupMenu
+                | WmWindowType::Tooltip
+        )
+    )
+}
+
+fn requested_rect(
+    surface: &X11Surface,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Rectangle<i32, Logical> {
+    let mut rect = surface.geometry();
+    if let Some(x) = x {
+        rect.loc.x = x;
+    }
+    if let Some(y) = y {
+        rect.loc.y = y;
+    }
+    if let Some(w) = width.and_then(|w| i32::try_from(w).ok()) {
+        rect.size.w = w;
+    }
+    if let Some(h) = height.and_then(|h| i32::try_from(h).ok()) {
+        rect.size.h = h;
+    }
+    rect
 }

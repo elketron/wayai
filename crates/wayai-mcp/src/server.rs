@@ -6,17 +6,20 @@ use std::time::{Duration, SystemTime};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolRequestParams, CallToolResponse};
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    InitializeRequestParams, InitializeResult, ServerCapabilities, ServerConfig,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json as json_value};
 use wayai_core::{
-    AnnotationStore, AppId, Command, CommandError, CommandSink, GoldenName, InputAction, KeyCombo,
-    LaunchSpec, MouseButton, RecordingName, Region, Resolution, Scale, ScreenPoint, TouchGesture,
-    request, visual_diff,
+    AppId, Command, CommandError, GoldenName, InputAction, KeyCombo, LaunchSpec, MouseButton,
+    RecordingName, Region, Resolution, Scale, ScreenPoint, SessionError, TouchGesture, request,
+    visual_diff,
 };
-use wayai_record::{Recorder, ToolCallRecord};
+use wayai_record::{RecordError, ToolCallRecord};
+use wayai_sessions::SessionRegistry;
 
 use crate::assertion::{self, Expectation, Verdict};
 use crate::golden::Golden;
@@ -31,6 +34,8 @@ use crate::params::{
     WaitParams, WaitUntilSettledParams,
 };
 use crate::replay::{self, ReplayOptions, ReplayReport};
+use crate::session_backing::SessionBacking;
+use crate::session_request;
 use crate::shared::Shared;
 use crate::text_choice;
 use crate::text_finder::TextFinder;
@@ -52,6 +57,10 @@ const DEFAULT_TOLERANCE: u8 = 8;
 const DEFAULT_SWIPE_MS: u64 = 300;
 const DEFAULT_PINCH_MS: u64 = 400;
 const DEFAULT_CHECKPOINT_TIMEOUT_MS: u64 = 5_000;
+/// Default safety cap for MCP recordings (2 minutes), in case the agent forgets to stop.
+const DEFAULT_RECORDING_MAX_SECS: u64 = 120;
+/// Hard ceiling for `max_duration_secs` on `start_recording` (1 hour).
+const MAX_RECORDING_SECS: u64 = 3_600;
 /// Tools left out of recordings: recording control, and replays (their steps would be
 /// replayed twice).
 const UNRECORDED: [&str; 4] = [
@@ -82,14 +91,11 @@ message in the viewer; resolve the batch once you have dealt with it.
 
 Your pointer and keyboard exist only inside wayai and never touch the host machine.";
 
-/// The MCP tools. One instance per MCP session; all share the compositor.
+/// The MCP tools. One instance per MCP connection; backed either by a fixed compositor or
+/// by its own compositor session from a [`SessionRegistry`].
 #[derive(Clone)]
 pub struct WayaiServer {
-    sink: Arc<dyn CommandSink>,
-    annotations: Arc<AnnotationStore>,
-    goldens: Arc<GoldenStore>,
-    recorder: Recorder,
-    finder: TextFinder,
+    backing: SessionBacking,
     tool_router: ToolRouter<Self>,
 }
 
@@ -98,13 +104,27 @@ impl WayaiServer {
     #[must_use]
     pub fn new(shared: Shared) -> Self {
         Self {
-            sink: shared.sink,
-            annotations: shared.annotations,
-            goldens: shared.goldens,
-            recorder: shared.recorder,
-            finder: shared.finder,
+            backing: SessionBacking::fixed(shared),
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Creates a server that acquires its own compositor session from `registry` on MCP
+    /// `initialize` and releases it when the connection ends.
+    #[must_use]
+    pub fn managed(
+        registry: Arc<SessionRegistry>,
+        goldens: Arc<GoldenStore>,
+        finder: TextFinder,
+    ) -> Self {
+        Self {
+            backing: SessionBacking::managed(registry, goldens, finder),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    fn active(&self) -> Result<Shared, String> {
+        self.backing.shared()
     }
 
     #[tool(
@@ -113,6 +133,10 @@ impl WayaiServer {
                        pointer has been used."
     )]
     async fn screenshot(&self, Parameters(params): Parameters<ScreenshotParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let scale = match params.scale.map(Scale::new).transpose() {
             Ok(scale) => scale.unwrap_or(Scale::FULL),
             Err(err) => return failure(err),
@@ -122,12 +146,12 @@ impl WayaiServer {
             Some(Err(err)) => return failure(err),
             None => None,
         };
-        let shot = match request(self.sink.as_ref(), Command::Screenshot).await {
+        let shot = match request(shared.sink.as_ref(), Command::Screenshot).await {
             Ok(shot) => shot,
             Err(err) => return failure(err),
         };
         let markup = if params.annotations.unwrap_or(true) {
-            self.annotations.unread_markup()
+            shared.annotations.unread_markup()
         } else {
             Vec::new()
         };
@@ -237,12 +261,16 @@ impl WayaiServer {
         if text.trim().is_empty() {
             return Err("text is empty; give the label to look for".to_owned());
         }
+        let shared = self.active()?;
         let choice = match source {
             SourceParam::Auto => SourceChoice::Auto,
             SourceParam::Accessibility => SourceChoice::Accessibility,
             SourceParam::Ocr => SourceChoice::Ocr,
         };
-        let mut lookup = self.finder.find(self.sink.as_ref(), text, choice).await?;
+        let mut lookup = shared
+            .finder
+            .find(shared.sink.as_ref(), text, choice)
+            .await?;
         if let Some(role) = role {
             let role = role.trim();
             lookup.found.retain(|found| {
@@ -346,6 +374,10 @@ impl WayaiServer {
                        it opens a window. Returns its id for logs, kill and restart."
     )]
     async fn launch(&self, Parameters(params): Parameters<LaunchParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let resolution = match params
             .resolution
             .map(|r| r.parse::<Resolution>())
@@ -362,7 +394,7 @@ impl WayaiServer {
             resolution,
             background: params.background,
         };
-        let info = request(self.sink.as_ref(), |reply| Command::Launch(spec, reply)).await;
+        let info = request(shared.sink.as_ref(), |reply| Command::Launch(spec, reply)).await;
         app_result(info)
     }
 
@@ -371,7 +403,11 @@ impl WayaiServer {
                        logs and exit status stay readable by id (for the 16 most recent exits)."
     )]
     async fn list_apps(&self) -> ToolResult {
-        match request(self.sink.as_ref(), Command::ListApps).await {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
+        match request(shared.sink.as_ref(), Command::ListApps).await {
             Ok(apps) => json(&apps.iter().map(views::app_view).collect::<Vec<_>>()),
             Err(err) => failure(err),
         }
@@ -382,9 +418,13 @@ impl WayaiServer {
                        the app exits, so crash output can still be read."
     )]
     async fn logs(&self, Parameters(params): Parameters<LogsParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let id = AppId::new(params.id);
         let lines = params.lines.unwrap_or(DEFAULT_LOG_LINES);
-        let logs = request(self.sink.as_ref(), |reply| Command::Logs {
+        let logs = request(shared.sink.as_ref(), |reply| Command::Logs {
             id,
             lines: Some(lines),
             reply,
@@ -401,14 +441,22 @@ impl WayaiServer {
                        apps launched in the background or covered by a later launch."
     )]
     async fn switch_to(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let id = AppId::new(params.id);
-        app_result(request(self.sink.as_ref(), |reply| Command::SwitchTo(id, reply)).await)
+        app_result(request(shared.sink.as_ref(), |reply| Command::SwitchTo(id, reply)).await)
     }
 
     #[tool(description = "Stop an app and its child processes. Waits until it has exited.")]
     async fn kill(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let id = AppId::new(params.id);
-        app_result(request(self.sink.as_ref(), |reply| Command::Kill(id, reply)).await)
+        app_result(request(shared.sink.as_ref(), |reply| Command::Kill(id, reply)).await)
     }
 
     #[tool(
@@ -416,8 +464,12 @@ impl WayaiServer {
                        Keeps the same id; logs start fresh."
     )]
     async fn restart(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let id = AppId::new(params.id);
-        app_result(request(self.sink.as_ref(), |reply| Command::Restart(id, reply)).await)
+        app_result(request(shared.sink.as_ref(), |reply| Command::Restart(id, reply)).await)
     }
 
     #[tool(description = "Wait a fixed time, e.g. for an app to finish starting.")]
@@ -440,6 +492,10 @@ impl WayaiServer {
         &self,
         Parameters(params): Parameters<WaitUntilSettledParams>,
     ) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let quiet_ms = params.quiet_ms.unwrap_or(DEFAULT_QUIET_MS);
         let timeout_ms = params.timeout_ms.unwrap_or(DEFAULT_SETTLE_TIMEOUT_MS);
         if quiet_ms > MAX_QUIET_MS || timeout_ms > MAX_WAIT_MS {
@@ -453,12 +509,12 @@ impl WayaiServer {
             .max(1);
         let quiet = Duration::from_millis(quiet_ms);
         let timeout = Duration::from_millis(timeout_ms);
-        match wait::until_settled(self.sink.as_ref(), quiet, min_pixels, timeout).await {
+        match wait::until_settled(shared.sink.as_ref(), quiet, min_pixels, timeout).await {
             Ok(SettleOutcome::Settled { waited }) => text(format!(
                 "Settled: nothing changed for {quiet_ms} ms (waited {} ms).",
                 waited.as_millis()
             )),
-            Ok(SettleOutcome::TimedOut) => text(self.still_changing(timeout_ms).await),
+            Ok(SettleOutcome::TimedOut) => text(still_changing(&shared, timeout_ms).await),
             Err(err) => failure(err),
         }
     }
@@ -470,8 +526,16 @@ impl WayaiServer {
                        Defaults to the visible app."
     )]
     async fn frame_stats(&self, Parameters(params): Parameters<FrameStatsParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let app = params.id.map(AppId::new);
-        match request(self.sink.as_ref(), |reply| Command::FrameStats(app, reply)).await {
+        match request(shared.sink.as_ref(), |reply| {
+            Command::FrameStats(app, reply)
+        })
+        .await
+        {
             Ok(stats) => json(&views::frame_stats_view(&stats)),
             Err(err) => failure(err),
         }
@@ -486,6 +550,10 @@ impl WayaiServer {
         &self,
         Parameters(params): Parameters<WaitForChangeParams>,
     ) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let timeout_ms = params.timeout_ms.unwrap_or(DEFAULT_CHANGE_TIMEOUT_MS);
         if timeout_ms > MAX_WAIT_MS {
             return failure(format!("timeout_ms can be at most {MAX_WAIT_MS}"));
@@ -500,7 +568,7 @@ impl WayaiServer {
             .unwrap_or(DEFAULT_MIN_CHANGED_PIXELS)
             .max(1);
         let timeout = Duration::from_millis(timeout_ms);
-        match wait::for_change(self.sink.as_ref(), region, threshold, timeout).await {
+        match wait::for_change(shared.sink.as_ref(), region, threshold, timeout).await {
             Ok(WaitOutcome::Changed { after, pixels }) => text(format!(
                 "Screen changed after {} ms ({pixels} pixels differ).",
                 after.as_millis()
@@ -524,9 +592,13 @@ impl WayaiServer {
                        batches and marks them read."
     )]
     async fn annotations(&self, Parameters(params): Parameters<AnnotationsParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let batches = match params.history {
-            Some(count) => self.annotations.recent(count),
-            None => self.annotations.take_unread(),
+            Some(count) => shared.annotations.recent(count),
+            None => shared.annotations.take_unread(),
         };
         if batches.is_empty() {
             return text("No unread annotations.");
@@ -554,10 +626,14 @@ impl WayaiServer {
         &self,
         Parameters(params): Parameters<ReplyAnnotationParams>,
     ) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let resolve = params.resolve.unwrap_or(false);
         let replied = params.message.is_some();
         let id = params.id;
-        if let Err(err) = self.annotations.reply(id, params.message, resolve) {
+        if let Err(err) = shared.annotations.reply(id, params.message, resolve) {
             return failure(err);
         }
         let done = match (replied, resolve) {
@@ -574,6 +650,10 @@ impl WayaiServer {
                        The agent cursor is left out. Goldens are files that persist."
     )]
     async fn save_golden(&self, Parameters(params): Parameters<SaveGoldenParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let name = match GoldenName::new(&params.name) {
             Ok(name) => name,
             Err(err) => return failure(err),
@@ -583,7 +663,7 @@ impl WayaiServer {
             Some(Err(err)) => return failure(err),
             None => None,
         };
-        let screen = match request(self.sink.as_ref(), Command::CleanScreenshot).await {
+        let screen = match request(shared.sink.as_ref(), Command::CleanScreenshot).await {
             Ok(screen) => screen,
             Err(err) => return failure(err),
         };
@@ -599,7 +679,7 @@ impl WayaiServer {
             region,
             saved_at: SystemTime::now(),
         };
-        let replaced = match self.goldens.save(&golden) {
+        let replaced = match shared.goldens.save(&golden) {
             Ok(replaced) => replaced,
             Err(err) => return failure(err),
         };
@@ -630,13 +710,17 @@ impl WayaiServer {
         &self,
         Parameters(params): Parameters<AssertScreenParams>,
     ) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let timeout_ms = params.timeout_ms.unwrap_or(0);
         if timeout_ms > MAX_WAIT_MS {
             return failure(format!("timeout_ms can be at most {MAX_WAIT_MS}"));
         }
         let golden = match GoldenName::new(&params.name)
             .map_err(|err| err.to_string())
-            .and_then(|name| self.goldens.load(&name).map_err(|err| err.to_string()))
+            .and_then(|name| shared.goldens.load(&name).map_err(|err| err.to_string()))
         {
             Ok(golden) => golden,
             Err(err) => return failure(err),
@@ -658,7 +742,7 @@ impl WayaiServer {
             ignore: &ignore,
             timeout: Duration::from_millis(timeout_ms),
         };
-        match assertion::check(self.sink.as_ref(), &expectation).await {
+        match assertion::check(shared.sink.as_ref(), &expectation).await {
             Ok(verdict) => verdict_result(&expectation, verdict),
             Err(err) => failure(err),
         }
@@ -666,11 +750,15 @@ impl WayaiServer {
 
     #[tool(description = "The golden screenshots saved with save_golden, and where they are kept.")]
     async fn list_goldens(&self) -> ToolResult {
-        let goldens = match self.goldens.list() {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
+        let goldens = match shared.goldens.list() {
             Ok(goldens) => goldens,
             Err(err) => return failure(err),
         };
-        let dir = self.goldens.dir().display().to_string();
+        let dir = shared.goldens.dir().display().to_string();
         if goldens.is_empty() {
             return text(format!(
                 "No goldens in {dir} yet; save one with save_golden."
@@ -693,28 +781,46 @@ impl WayaiServer {
     #[tool(
         description = "Start recording the session: the screen as video frames plus a \
                        timeline of your tool calls and the user's annotations. Screenshots \
-                       you take become checkpoints. Watch it in the viewer under \
-                       /view/recordings, and replay it later as a regression test."
+                       you take become checkpoints. Automatically stops after \
+                       max_duration_secs (default 120 s = 2 minutes) if stop_recording is \
+                       not called. Watch it in the viewer under /view/recordings, and \
+                       replay it later as a regression test."
     )]
     async fn start_recording(&self, Parameters(params): Parameters<RecordingParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
+        let max_secs = params
+            .max_duration_secs
+            .unwrap_or(DEFAULT_RECORDING_MAX_SECS);
+        if max_secs == 0 || max_secs > MAX_RECORDING_SECS {
+            return failure(format!(
+                "max_duration_secs must be between 1 and {MAX_RECORDING_SECS}"
+            ));
+        }
         let name = match RecordingName::new(&params.name) {
             Ok(name) => name,
             Err(err) => return failure(err),
         };
-        let screen = match request(self.sink.as_ref(), Command::CleanScreenshot).await {
+        let screen = match request(shared.sink.as_ref(), Command::CleanScreenshot).await {
             Ok(screen) => screen.resolution(),
             Err(err) => return failure(err),
         };
-        let apps = match request(self.sink.as_ref(), Command::ListApps).await {
+        let apps = match request(shared.sink.as_ref(), Command::ListApps).await {
             Ok(apps) => apps.into_iter().map(|app| app.command).collect(),
             Err(err) => return failure(err),
         };
-        match self
-            .recorder
-            .start(name.clone(), Arc::clone(&self.sink), screen, apps)
-        {
+        match shared.recorder.start(
+            name.clone(),
+            Arc::clone(&shared.sink),
+            screen,
+            apps,
+            Some(Duration::from_secs(max_secs)),
+        ) {
             Ok(dir) => text(format!(
-                "Recording {:?} into {}. Stop it with stop_recording.",
+                "Recording {:?} into {} (auto-stops after {max_secs} s). Stop it with \
+                 stop_recording.",
                 name.as_str(),
                 dir.display()
             )),
@@ -724,7 +830,11 @@ impl WayaiServer {
 
     #[tool(description = "Stop the recording started with start_recording.")]
     async fn stop_recording(&self) -> ToolResult {
-        match self.recorder.stop() {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
+        match shared.recorder.stop() {
             Ok(summary) => text(format!(
                 "Stopped recording {:?}: {}, {} frames, {} timeline events. Watch it in \
                  the viewer at /view/recordings/{}, or replay it with replay.",
@@ -734,16 +844,21 @@ impl WayaiServer {
                 summary.events,
                 summary.name
             )),
+            Err(RecordError::NotRecording) => stop_recording_idle(&shared.recorder),
             Err(err) => failure(err),
         }
     }
 
     #[tool(description = "The saved recordings, and the one in progress if any.")]
     async fn list_recordings(&self) -> ToolResult {
-        match wayai_record::list(self.recorder.root()) {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
+        match wayai_record::list(shared.recorder.root()) {
             Ok(recordings) => json(&json_value!({
-                "dir": self.recorder.root().display().to_string(),
-                "recording_now": self.recorder.active().map(|name| name.to_string()),
+                "dir": shared.recorder.root().display().to_string(),
+                "recording_now": shared.recorder.active().map(|name| name.to_string()),
                 "recordings": recordings,
             })),
             Err(err) => failure(err),
@@ -758,6 +873,10 @@ impl WayaiServer {
                        an image of the first difference. Starts from an empty screen."
     )]
     async fn replay(&self, Parameters(params): Parameters<ReplayParams>) -> ToolResult {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
         let timeout_ms = params
             .checkpoint_timeout_ms
             .unwrap_or(DEFAULT_CHECKPOINT_TIMEOUT_MS);
@@ -770,25 +889,23 @@ impl WayaiServer {
             Ok(name) => name,
             Err(err) => return failure(err),
         };
-        if self.recorder.active().as_ref() == Some(&name) {
+        if shared.recorder.active().as_ref() == Some(&name) {
             return failure("that recording is still running; stop_recording first");
         }
-        let timeline = match wayai_record::load(self.recorder.root(), &name) {
+        let timeline = match wayai_record::load(shared.recorder.root(), &name) {
             Ok(timeline) => timeline,
             Err(err) => return failure(err),
         };
-        if let Err(err) = self
-            .clear_screen(params.kill_running.unwrap_or(false))
-            .await
-        {
+        if let Err(err) = clear_screen(&shared, params.kill_running.unwrap_or(false)).await {
             return failure(err);
         }
         let options = ReplayOptions {
             checkpoint_timeout: Duration::from_millis(timeout_ms),
             tolerance: params.tolerance.unwrap_or(DEFAULT_TOLERANCE),
         };
-        let root = self.recorder.root();
-        let report = replay::run(self, self.sink.as_ref(), root, &name, &timeline, &options).await;
+        let root = shared.recorder.root();
+        let report =
+            replay::run(self, shared.sink.as_ref(), root, &name, &timeline, &options).await;
         Ok(report_result(&name, &report))
     }
 
@@ -805,33 +922,6 @@ impl WayaiServer {
             kill_running: None,
         };
         self.replay(Parameters(params)).await
-    }
-
-    /// Makes sure no app is running before a replay: kills them if `kill`, else refuses.
-    async fn clear_screen(&self, kill: bool) -> Result<(), String> {
-        let apps = request(self.sink.as_ref(), Command::ListApps)
-            .await
-            .map_err(|err| err.to_string())?;
-        if apps.is_empty() {
-            return Ok(());
-        }
-        if !kill {
-            let running: Vec<String> = apps
-                .iter()
-                .map(|app| format!("{} ({})", app.id, app.command))
-                .collect();
-            return Err(format!(
-                "apps are running: {}. A replay starts from an empty screen; kill them, or \
-                 pass kill_running: true.",
-                running.join(", ")
-            ));
-        }
-        for app in apps {
-            request(self.sink.as_ref(), |reply| Command::Kill(app.id, reply))
-                .await
-                .map_err(|err| err.to_string())?;
-        }
-        Ok(())
     }
 
     /// Runs a recorded tool call again, for `replay`. `None` for calls a replay skips:
@@ -870,63 +960,12 @@ impl WayaiServer {
         })
     }
 
-    /// Logs a finished tool call to the recording in progress; a screenshot also gets a
-    /// cursor-free checkpoint for replays.
-    async fn record_call(
-        &self,
-        tool: &str,
-        args: Value,
-        called_at: std::time::Instant,
-        result: &CallToolResult,
-    ) {
-        if self.recorder.active().is_none() || UNRECORDED.contains(&tool) {
-            return;
-        }
-        let checkpoint = if tool == "screenshot" && result.is_error != Some(true) {
-            self.checkpoint().await
-        } else {
-            None
-        };
-        let output: Vec<&str> = result
-            .content
-            .iter()
-            .filter_map(|block| block.as_text())
-            .map(|text| text.text.as_str())
-            .collect();
-        self.recorder.log_tool_call(ToolCallRecord {
-            tool: tool.to_owned(),
-            args,
-            ok: result.is_error != Some(true),
-            result: output.join("\n"),
-            called_at,
-            duration: called_at.elapsed(),
-            checkpoint,
-        });
-    }
-
-    async fn checkpoint(&self) -> Option<String> {
-        let screen = request(self.sink.as_ref(), Command::CleanScreenshot)
-            .await
-            .ok()?;
-        let png = image::encode_png(&screen).ok()?;
-        self.recorder.save_checkpoint(&png)
-    }
-
-    /// Why the screen did not settle, for the agent.
-    async fn still_changing(&self, timeout_ms: u64) -> String {
-        let stats = request(self.sink.as_ref(), |reply| Command::FrameStats(None, reply)).await;
-        let rate = match stats {
-            Ok(stats) => format!(" The visible app is drawing at {:.1} frames/s.", stats.fps),
-            Err(_) => String::new(),
-        };
-        format!(
-            "Still changing after {timeout_ms} ms.{rate} It may be animating; take a \
-             screenshot, or raise min_changed_pixels to ignore small animations."
-        )
-    }
-
     async fn input(&self, action: InputAction, done: String) -> ToolResult {
-        match request(self.sink.as_ref(), |reply| Command::Input(action, reply)).await {
+        let shared = match self.active() {
+            Ok(shared) => shared,
+            Err(err) => return failure(err),
+        };
+        match request(shared.sink.as_ref(), |reply| Command::Input(action, reply)).await {
             Ok(()) => text(done),
             Err(err) => failure(err),
         }
@@ -935,6 +974,35 @@ impl WayaiServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for WayaiServer {
+    /// Acquires a dedicated compositor session (or attaches to a named one via
+    /// `?session=NAME` / `X-Wayai-Session`) when backed by a [`SessionRegistry`].
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        let requested = session_request::requested_name(&context.extensions);
+        let client =
+            (!request.client_info.name.is_empty()).then(|| request.client_info.name.clone());
+        let session_id = self
+            .backing
+            .initialize(requested.as_deref(), client)
+            .await
+            .map_err(|err| session_error(&err))?;
+        context.peer.set_peer_info(request.clone());
+        let mut result = self.negotiate_initialize(&request)?;
+        if let Some(id) = session_id {
+            let note = format!(
+                "\n\nYour wayai session id is {id:?} (watch in the viewer at /view/sessions/{id})."
+            );
+            result.instructions = Some(match result.instructions {
+                Some(existing) => format!("{existing}{note}"),
+                None => note,
+            });
+        }
+        Ok(result)
+    }
+
     /// Runs the tool, then tells the agent about annotations it has not read yet.
     async fn call_tool(
         &self,
@@ -946,10 +1014,13 @@ impl ServerHandler for WayaiServer {
         let called_at = std::time::Instant::now();
         let context = ToolCallContext::new(self, request, context);
         let mut response = self.tool_router.call(context).await?;
+        let Ok(shared) = self.active() else {
+            return Ok(response);
+        };
         if let CallToolResponse::Complete(result) = &response {
-            self.record_call(&tool, args, called_at, result).await;
+            record_call(&shared, &tool, args, called_at, result).await;
         }
-        let unread = self.annotations.unread_ids();
+        let unread = shared.annotations.unread_ids();
         if tool != "annotations"
             && !unread.is_empty()
             && let CallToolResponse::Complete(result) = &mut response
@@ -966,6 +1037,116 @@ impl ServerHandler for WayaiServer {
             .with_server_info(Implementation::new("wayai", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
+}
+
+/// Makes sure no app is running before a replay: kills them if `kill`, else refuses.
+async fn clear_screen(shared: &Shared, kill: bool) -> Result<(), String> {
+    let apps = request(shared.sink.as_ref(), Command::ListApps)
+        .await
+        .map_err(|err| err.to_string())?;
+    if apps.is_empty() {
+        return Ok(());
+    }
+    if !kill {
+        let running: Vec<String> = apps
+            .iter()
+            .map(|app| format!("{} ({})", app.id, app.command))
+            .collect();
+        return Err(format!(
+            "apps are running: {}. A replay starts from an empty screen; kill them, or \
+             pass kill_running: true.",
+            running.join(", ")
+        ));
+    }
+    for app in apps {
+        request(shared.sink.as_ref(), |reply| Command::Kill(app.id, reply))
+            .await
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+/// Logs a finished tool call to the recording in progress; a screenshot also gets a
+/// cursor-free checkpoint for replays.
+async fn record_call(
+    shared: &Shared,
+    tool: &str,
+    args: Value,
+    called_at: std::time::Instant,
+    result: &CallToolResult,
+) {
+    if shared.recorder.active().is_none() || UNRECORDED.contains(&tool) {
+        return;
+    }
+    let checkpoint = if tool == "screenshot" && result.is_error != Some(true) {
+        checkpoint(shared).await
+    } else {
+        None
+    };
+    let output: Vec<&str> = result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text())
+        .map(|text| text.text.as_str())
+        .collect();
+    shared.recorder.log_tool_call(ToolCallRecord {
+        tool: tool.to_owned(),
+        args,
+        ok: result.is_error != Some(true),
+        result: output.join("\n"),
+        called_at,
+        duration: called_at.elapsed(),
+        checkpoint,
+    });
+}
+
+async fn checkpoint(shared: &Shared) -> Option<String> {
+    let screen = request(shared.sink.as_ref(), Command::CleanScreenshot)
+        .await
+        .ok()?;
+    let png = image::encode_png(&screen).ok()?;
+    shared.recorder.save_checkpoint(&png)
+}
+
+/// Why the screen did not settle, for the agent.
+async fn still_changing(shared: &Shared, timeout_ms: u64) -> String {
+    let stats = request(shared.sink.as_ref(), |reply| {
+        Command::FrameStats(None, reply)
+    })
+    .await;
+    let rate = match stats {
+        Ok(stats) => format!(" The visible app is drawing at {:.1} frames/s.", stats.fps),
+        Err(_) => String::new(),
+    };
+    format!(
+        "Still changing after {timeout_ms} ms.{rate} It may be animating; take a \
+         screenshot, or raise min_changed_pixels to ignore small animations."
+    )
+}
+
+fn session_error(err: &SessionError) -> ErrorData {
+    match err {
+        SessionError::InvalidName(_) => ErrorData::invalid_params(err.to_string(), None),
+        _ => ErrorData::internal_error(err.to_string(), None),
+    }
+}
+
+fn stop_recording_idle(recorder: &wayai_record::Recorder) -> ToolResult {
+    let Some(auto) = recorder.take_auto_stopped() else {
+        return failure(RecordError::NotRecording);
+    };
+    let s = auto.summary;
+    text(format!(
+        "Recording {:?} already stopped automatically after reaching its {} s limit \
+         ({}, {} frames, {} timeline events). Watch it in the viewer at \
+         /view/recordings/{}, or replay it with replay.",
+        s.name,
+        auto.limit.as_secs(),
+        seconds(s.duration_ms.unwrap_or(0)),
+        s.frames,
+        s.events,
+        s.name
+    ))
 }
 
 /// `message`, followed by how the lookup went when that explains it.

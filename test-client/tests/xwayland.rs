@@ -153,3 +153,53 @@ fn launched_apps_get_xwaylands_display() {
         logs.stdout
     );
 }
+
+#[test]
+fn auxiliary_utility_window_does_not_cover_main_window() {
+    let compositor = support::compositor_with_xwayland(320, 200);
+    let handle = compositor.handle();
+    let spec = support::spec(
+        env!("CARGO_BIN_EXE_test-client-x11"),
+        &["--x11-secondary", "utility"],
+    );
+    let app = support::launch(handle, spec).expect("test-client-x11 launches");
+
+    // Wait until the auxiliary utility window has been mapped and drawn at its own size.
+    support::app_events_until(handle, app.id, |e| {
+        matches!(
+            e,
+            ClientEvent::Drew {
+                width: 54,
+                height: 120
+            }
+        )
+    });
+
+    // The main NORMAL window must still be the visible window, not covered by the white utility
+    // window.
+    let shot = support::wait_for_screenshot(handle, |shot| {
+        shot.pixel(319, 199) == Some(pattern::BOTTOM_RIGHT)
+    });
+    assert_eq!(shot.pixel(0, 0), Some(pattern::TOP_LEFT));
+    assert_eq!(shot.pixel(319, 0), Some(pattern::TOP_RIGHT));
+    let info = support::wait_for_app(handle, app.id, |a| a.visible);
+    assert_eq!(info.title.as_deref(), Some("wayai test-client-x11"));
+}
+
+#[test]
+fn dialog_window_appears_on_top_of_main_window() {
+    let compositor = support::compositor_with_xwayland(320, 200);
+    let handle = compositor.handle();
+    let spec = support::spec(
+        env!("CARGO_BIN_EXE_test-client-x11"),
+        &["--x11-secondary", "dialog"],
+    );
+    let app = support::launch(handle, spec).expect("test-client-x11 launches");
+
+    let shot = support::wait_for_screenshot(handle, |shot| {
+        shot.pixel(319, 199) == Some([255, 255, 255, 255])
+    });
+    assert_eq!(shot.pixel(0, 0), Some([255, 255, 255, 255]));
+    let info = support::wait_for_app(handle, app.id, |a| a.title.as_deref() == Some("secondary"));
+    assert!(info.visible);
+}

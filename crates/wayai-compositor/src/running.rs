@@ -1,7 +1,9 @@
 use std::ffi::{OsStr, OsString};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use smithay::reexports::calloop::LoopSignal;
+use wayai_core::{CommandSink, ManagedCompositor};
 
 use crate::{CompositorError, CompositorHandle};
 
@@ -91,6 +93,18 @@ impl Drop for RunningCompositor {
         }
         self.stop();
         if let Err(err) = self.wait() {
+            tracing::warn!(%err, "compositor stopped with an error");
+        }
+    }
+}
+
+impl ManagedCompositor for RunningCompositor {
+    fn sink(&self) -> Arc<dyn CommandSink> {
+        Arc::new(self.handle().clone())
+    }
+
+    fn shutdown(self: Box<Self>) {
+        if let Err(err) = (*self).shutdown() {
             tracing::warn!(%err, "compositor stopped with an error");
         }
     }

@@ -262,3 +262,50 @@ async fn a_replay_catches_a_changed_screen() {
     session.shutdown.cancel();
     drop(session.compositor);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recording_auto_stops_at_max_duration_and_stop_recording_reports_it() {
+    let session = session().await;
+    let client = &session.client;
+
+    let bad = call(
+        client,
+        "start_recording",
+        json!({"name": "zero", "max_duration_secs": 0}),
+    )
+    .await;
+    assert_eq!(bad.is_error, Some(true));
+
+    let started = call(
+        client,
+        "start_recording",
+        json!({"name": "capped", "max_duration_secs": 1}),
+    )
+    .await;
+    assert_ne!(started.is_error, Some(true), "{}", text_of(&started));
+    assert!(
+        text_of(&started).contains("auto-stops after 1 s"),
+        "{}",
+        text_of(&started)
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+
+    let listed = text_of(&call(client, "list_recordings", json!({})).await);
+    let listed: Value = serde_json::from_str(&listed).expect("list_recordings returns JSON");
+    assert!(listed["recording_now"].is_null(), "{listed}");
+
+    let stopped = call(client, "stop_recording", json!({})).await;
+    assert_ne!(stopped.is_error, Some(true), "{}", text_of(&stopped));
+    assert!(
+        text_of(&stopped).contains("already stopped automatically after reaching its 1 s limit"),
+        "{}",
+        text_of(&stopped)
+    );
+
+    let second_stop = call(client, "stop_recording", json!({})).await;
+    assert_eq!(second_stop.is_error, Some(true));
+
+    session.shutdown.cancel();
+    drop(session.compositor);
+}

@@ -76,3 +76,10 @@ pub struct ToolCallRecord {
     pub duration: std::time::Duration,
     pub checkpoint: Option<String>,
 }
+
+/// Summary of a recording that stopped automatically when it reached its max duration.
+#[derive(Debug, Clone)]
+pub struct AutoStopped {
+    pub summary: RecordingSummary,
+    pub limit: std::time::Duration,
+}

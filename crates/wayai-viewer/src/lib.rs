@@ -14,7 +14,11 @@ mod page;
 mod recording_page;
 mod recording_routes;
 mod routes;
+mod session_media;
+mod sessions_routes;
+mod sessions_state;
 mod text_routes;
 mod viewer_state;
 
 pub use routes::router;
+pub use sessions_routes::sessions_router;

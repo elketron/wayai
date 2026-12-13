@@ -23,6 +23,8 @@ const BTN_MIDDLE: u32 = 0x112;
 
 pub struct X11Client {
     connection: RustConnection,
+    root: u32,
+    white_pixel: u32,
     window: u32,
     gc: u32,
     width: u16,
@@ -31,10 +33,12 @@ pub struct X11Client {
     clipboard: X11Clipboard,
     /// Whether the clipboard task has started; it waits for the first draw.
     clipboard_started: bool,
+    secondary_kind: Option<String>,
+    secondary: Option<(u32, u16, u16)>,
 }
 
 impl X11Client {
-    pub fn connect(clipboard: ClipboardTask) -> Result<Self> {
+    pub fn connect(clipboard: ClipboardTask, secondary_kind: Option<String>) -> Result<Self> {
         let (connection, screen) = x11rb::connect(None).context("connect to DISPLAY")?;
         let screen = connection.setup().roots[screen].clone();
         let window = connection.generate_id()?;
@@ -78,6 +82,8 @@ impl X11Client {
         let clipboard = X11Clipboard::new(&connection, clipboard)?;
         Ok(Self {
             connection,
+            root: screen.root,
+            white_pixel: screen.white_pixel,
             window,
             gc,
             width: 256,
@@ -85,6 +91,8 @@ impl X11Client {
             keymap,
             clipboard,
             clipboard_started: false,
+            secondary_kind,
+            secondary: None,
         })
     }
 
@@ -102,8 +110,8 @@ impl X11Client {
 
     fn handle(&mut self, event: &Event) -> Result<()> {
         match event {
-            Event::ConfigureNotify(e) => (self.width, self.height) = (e.width, e.height),
-            Event::Expose(e) if e.count == 0 => self.draw()?,
+            Event::ConfigureNotify(e) => self.on_configure(e.window, e.width, e.height),
+            Event::Expose(e) if e.count == 0 => self.on_expose(e.window)?,
             Event::EnterNotify(e) => emit(&ClientEvent::PointerEnter {
                 x: e.event_x.into(),
                 y: e.event_y.into(),
@@ -170,6 +178,111 @@ impl X11Client {
             self.connection
                 .poly_fill_rectangle(self.window, self.gc, &[rect])?;
         }
+        self.connection.flush()?;
+        emit(&ClientEvent::Drew {
+            width: w.into(),
+            height: h.into(),
+        });
+        Ok(())
+    }
+
+    fn on_configure(&mut self, window: u32, width: u16, height: u16) {
+        if window == self.window {
+            (self.width, self.height) = (width, height);
+        } else if let Some((sec, w, h)) = &mut self.secondary
+            && *sec == window
+        {
+            (*w, *h) = (width, height);
+        }
+    }
+
+    fn on_expose(&mut self, window: u32) -> Result<()> {
+        if window == self.window {
+            self.draw()?;
+            if let Some(kind) = self.secondary_kind.take() {
+                self.open_secondary(&kind)?;
+            }
+            return Ok(());
+        }
+        if let Some((sec, w, h)) = self.secondary
+            && sec == window
+        {
+            self.draw_secondary(sec, w, h)?;
+        }
+        Ok(())
+    }
+
+    fn open_secondary(&mut self, kind: &str) -> Result<()> {
+        let type_atom_name = match kind {
+            "utility" => b"_NET_WM_WINDOW_TYPE_UTILITY".as_slice(),
+            "dialog" => b"_NET_WM_WINDOW_TYPE_DIALOG".as_slice(),
+            other => anyhow::bail!("unknown --x11-secondary kind {other:?}"),
+        };
+        let window_type = self
+            .connection
+            .intern_atom(false, b"_NET_WM_WINDOW_TYPE")?
+            .reply()?
+            .atom;
+        let kind_atom = self
+            .connection
+            .intern_atom(false, type_atom_name)?
+            .reply()?
+            .atom;
+        let sec = self.connection.generate_id()?;
+        let aux = CreateWindowAux::new()
+            .background_pixel(self.white_pixel)
+            .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY);
+        self.connection.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            sec,
+            self.root,
+            0,
+            0,
+            54,
+            120,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &aux,
+        )?;
+        self.connection.change_property8(
+            PropMode::REPLACE,
+            sec,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            b"secondary",
+        )?;
+        self.connection.change_property32(
+            PropMode::REPLACE,
+            sec,
+            window_type,
+            AtomEnum::ATOM,
+            &[kind_atom],
+        )?;
+        self.connection.change_property32(
+            PropMode::REPLACE,
+            sec,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[self.window],
+        )?;
+        self.connection.map_window(sec)?;
+        self.connection.flush()?;
+        self.secondary = Some((sec, 54, 120));
+        Ok(())
+    }
+
+    fn draw_secondary(&self, window: u32, w: u16, h: u16) -> Result<()> {
+        let aux = ChangeGCAux::new().foreground(pixel([255, 255, 255, 255]));
+        self.connection.change_gc(self.gc, &aux)?;
+        let rect = Rectangle {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        self.connection
+            .poly_fill_rectangle(window, self.gc, &[rect])?;
         self.connection.flush()?;
         emit(&ClientEvent::Drew {
             width: w.into(),

@@ -2114,6 +2114,7 @@ dependencies = [
  "wayai-find",
  "wayai-mcp",
  "wayai-record",
+ "wayai-sessions",
  "wayai-viewer",
  "x11rb",
  "zbus",
@@ -2583,6 +2584,7 @@ dependencies = [
  "wayai-find",
  "wayai-mcp",
  "wayai-record",
+ "wayai-sessions",
  "wayai-viewer",
 ]
 
@@ -2638,6 +2640,7 @@ dependencies = [
  "wayai-core",
  "wayai-find",
  "wayai-record",
+ "wayai-sessions",
 ]
 
 [[package]]
@@ -2655,6 +2658,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayai-sessions"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wayai-core",
+ "wayai-record",
+]
+
+[[package]]
 name = "wayai-viewer"
 version = "0.1.0"
 dependencies = [
@@ -2667,6 +2682,7 @@ dependencies = [
  "wayai-core",
  "wayai-find",
  "wayai-record",
+ "wayai-sessions",
 ]
 
 [[package]]

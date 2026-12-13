@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 wayai-core.workspace = true
+wayai-sessions.workspace = true
 wayai-record.workspace = true
 wayai-find.workspace = true
 anyhow.workspace = true

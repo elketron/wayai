@@ -131,3 +131,20 @@ pub enum TouchError {
     )]
     PinchOffScreen { x: u32, distance: u32 },
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SessionError {
+    #[error("{0}")]
+    InvalidName(#[from] NameError),
+    #[error(
+        "at most {max} sessions may run at once; close an existing session in the viewer \
+         or wait for an idle one to expire"
+    )]
+    TooManySessions { max: usize },
+    #[error("no active session named {0:?}")]
+    NotFound(crate::SessionId),
+    #[error("could not start a compositor for the session: {0}")]
+    StartFailed(String),
+    #[error("session {0:?} was closed; reconnect to start a new session")]
+    Closed(crate::SessionId),
+}

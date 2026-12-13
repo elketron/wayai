@@ -1,7 +1,14 @@
 //! The viewer page: the live screen, plus a canvas for annotating it. Drawing freezes the
 //! picture on the frame being annotated until the batch is sent or cleared. The laser
 //! pointer is only for people watching; it is never sent. A side panel lists sent batches
-//! with the agent's replies and whether it has read and resolved them.
+//! with the agent's replies and whether it has read and resolved them. In multi-session mode
+//! a session switcher in the header picks which compositor to watch.
+
+/// Multi-session viewer HTML, with the session switcher enabled.
+#[must_use]
+pub fn sessions_html() -> String {
+    HTML.replace("/*MULTI_SESSION*/false", "true")
+}
 
 pub const HTML: &str = r##"<!doctype html>
 <html lang="en">
@@ -22,6 +29,16 @@ pub const HTML: &str = r##"<!doctype html>
   .tools { display: flex; gap: 4px; flex-wrap: wrap; }
   button { background: #262626; color: #ddd; border: 1px solid var(--line);
     border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
+  select { background: #262626; color: #ddd; border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 8px; font: inherit; max-width: 340px; }
+  a.nav { color: #9ab; text-decoration: none; margin-left: auto; padding: 4px 8px; }
+  a.nav:hover { color: #ddd; text-decoration: underline; }
+  #closeSession:hover:not(:disabled) { background: #4a2020; border-color: var(--ink); }
+  #empty { text-align: center; max-width: 440px; padding: 24px; border: 1px solid var(--line);
+    border-radius: 10px; background: #181818; color: #aaa; }
+  #empty h2 { margin: 0 0 8px; font-size: 16px; color: #ddd; }
+  #empty code { background: #242424; padding: 2px 5px; border-radius: 4px; color: #ddd; }
+  #stage[hidden], #empty[hidden], #sessionBar[hidden] { display: none; }
   button[aria-pressed="true"] { background: #4a2020; border-color: var(--ink); }
   button:disabled { opacity: .4; cursor: default; }
   #send { background: #1f3d24; border-color: #3a6; }
@@ -62,6 +79,10 @@ pub const HTML: &str = r##"<!doctype html>
 <body>
 <header>
   <span id="dot"></span><span id="status">connecting…</span>
+  <div id="sessionBar" class="tools" hidden>
+    <select id="sessionSelect" aria-label="Active session"></select>
+    <button id="closeSession" disabled title="Close this session and stop its apps">Close</button>
+  </div>
   <div class="tools" role="toolbar" aria-label="Annotation tools">
     <button data-tool="pen" aria-pressed="true">Pen</button>
     <button data-tool="arrow" aria-pressed="false">Arrow</button>
@@ -79,8 +100,14 @@ pub const HTML: &str = r##"<!doctype html>
     <button id="textToggle" class="switch" aria-pressed="true"
       title="Outline the text OCR reads on screen (only in this page)">Text boxes</button>
   </div>
+  <a class="nav" href="/view/recordings">Recordings</a>
 </header>
-<main><div id="stage">
+<main>
+<div id="empty" hidden>
+  <h2>No active sessions</h2>
+  <p>Connect an MCP client to <code>/mcp</code> (or <code>/mcp?session=NAME</code>) to start a Wayland compositor.</p>
+</div>
+<div id="stage">
   <img id="screen" alt="wayai screen">
   <div id="textboxes" aria-hidden="true"></div>
   <canvas id="overlay"></canvas>
@@ -88,6 +115,12 @@ pub const HTML: &str = r##"<!doctype html>
 <aside id="notes" hidden aria-live="polite"><h2>Sent to the agent</h2><div id="batches"></div></aside>
 </main>
 <script>
+const MULTI = /*MULTI_SESSION*/false;
+const stage = document.getElementById("stage");
+const emptyState = document.getElementById("empty");
+const sessionBar = document.getElementById("sessionBar");
+const sessionSelect = document.getElementById("sessionSelect");
+const closeSessionButton = document.getElementById("closeSession");
 const screen = document.getElementById("screen");
 const overlay = document.getElementById("overlay");
 const ctx = overlay.getContext("2d");
@@ -97,6 +130,10 @@ const undoButton = document.getElementById("undo");
 const clearButton = document.getElementById("clear");
 const sendButton = document.getElementById("send");
 
+let activeSession = null;
+let pendingSession = null; // session requested in /view/sessions/{id} URL
+let socket = null;
+let reconnectTimer = null;
 let tool = "pen";
 let marks = [];          // finished annotations, in output pixels
 let draft = null;        // the annotation being drawn
@@ -105,6 +142,11 @@ let shownSeq = 0;        // frame on screen
 let frozenSeq = null;    // frame being annotated, while marks exist
 let latest = null;       // newest frame received while frozen
 let objectUrl = null;
+
+function sessionPrefix() {
+  if (!MULTI) return "/view";
+  return `/view/sessions/${encodeURIComponent(activeSession)}`;
+}
 
 // --- stream ---------------------------------------------------------------
 function show(seq, blob) {
@@ -148,10 +190,13 @@ function requestText(seq) {
 }
 
 async function fetchText(seq) {
+  if (MULTI && !activeSession) return;
   textBusy = true;
   textLast = performance.now();
+  const targetSession = activeSession;
   try {
-    const response = await fetch(`/view/text/${seq}`);
+    const response = await fetch(`${sessionPrefix()}/text/${seq}`);
+    if (targetSession !== activeSession) { textBusy = false; return; }
     if (response.ok) drawText(await response.json());
     else if (response.status === 503 && !textNote) {
       textNote = await response.text();
@@ -189,16 +234,31 @@ async function onFrame(data) {
   show(seq, blob);
 }
 
+function closeSocket() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (socket) {
+    socket.onopen = socket.onmessage = socket.onclose = null;
+    socket.close();
+    socket = null;
+  }
+}
+
 function connect() {
+  closeSocket();
+  if (MULTI && !activeSession) return;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${scheme}://${location.host}/view/ws`);
-  socket.binaryType = "blob";
-  socket.onopen = () => { dot.className = "live"; updateStatus(); };
-  socket.onmessage = (event) => onFrame(event.data);
-  socket.onclose = () => {
+  const path = MULTI ? `${sessionPrefix()}/ws` : "/view/ws";
+  const ws = new WebSocket(`${scheme}://${location.host}${path}`);
+  socket = ws;
+  ws.binaryType = "blob";
+  ws.onopen = () => { if (socket === ws) { dot.className = "live"; updateStatus(); } };
+  ws.onmessage = (event) => { if (socket === ws) onFrame(event.data); };
+  ws.onclose = () => {
+    if (socket !== ws) return;
+    socket = null;
     dot.className = "";
     statusText.textContent = "disconnected, retrying…";
-    setTimeout(connect, 1000);
+    reconnectTimer = setTimeout(connect, 1000);
   };
 }
 
@@ -355,10 +415,11 @@ undoButton.addEventListener("click", () => {
 clearButton.addEventListener("click", () => { marks = []; unfreeze(); changed(); });
 
 sendButton.addEventListener("click", async () => {
+  if (MULTI && !activeSession) return;
   sendButton.disabled = true;
   const body = JSON.stringify({ frame: frozenSeq ?? shownSeq, annotations: marks });
   try {
-    const response = await fetch("/view/annotations", {
+    const response = await fetch(`${sessionPrefix()}/annotations`, {
       method: "POST", headers: { "content-type": "application/json" }, body,
     });
     if (!response.ok) throw new Error(await response.text());
@@ -417,9 +478,11 @@ function announceReplies(batches) {
 }
 
 async function refreshNotes() {
+  if (MULTI && !activeSession) return;
+  const targetSession = activeSession;
   try {
-    const response = await fetch("/view/annotations");
-    if (!response.ok) return;
+    const response = await fetch(`${sessionPrefix()}/annotations`);
+    if (!response.ok || targetSession !== activeSession) return;
     const batches = await response.json();
     announceReplies(batches);
     notes.hidden = batches.length === 0;
@@ -429,10 +492,104 @@ async function refreshNotes() {
   }
 }
 
+// --- multi-session switcher -------------------------------------------------
+function formatSession(s) {
+  const parts = [s.named ? `${s.id} (named)` : s.id];
+  if (s.client) parts.push(s.client);
+  if (s.visible_app) parts.push(s.visible_app);
+  if (s.unread_annotations > 0) parts.push(`${s.unread_annotations} unread`);
+  if (s.clients === 0) parts.push("detached");
+  return parts.join(" · ");
+}
+
+function selectSession(id) {
+  if (id === activeSession && (id === null || socket)) return;
+  closeSocket();
+  marks = []; draft = null; laser = [];
+  shownSeq = 0; frozenSeq = null; latest = null;
+  repliesSeen = null; textWanted = null; textNote = null;
+  textLayer.replaceChildren();
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  changed();
+  activeSession = id;
+  if (!id) {
+    dot.className = "";
+    stage.hidden = true;
+    notes.hidden = true;
+    emptyState.hidden = false;
+    closeSessionButton.disabled = true;
+    statusText.textContent = "waiting for an agent…";
+    if (location.pathname !== "/view") history.replaceState(null, "", "/view");
+    return;
+  }
+  emptyState.hidden = true;
+  stage.hidden = false;
+  closeSessionButton.disabled = false;
+  if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+  screen.removeAttribute("src");
+  const targetPath = `/view/sessions/${encodeURIComponent(id)}`;
+  if (location.pathname !== targetPath) history.replaceState(null, "", targetPath);
+  connect();
+  refreshNotes();
+}
+
+async function refreshSessions() {
+  try {
+    const response = await fetch("/view/sessions");
+    if (!response.ok) return;
+    const sessions = await response.json();
+    sessionSelect.replaceChildren(...sessions.map((s) => {
+      const opt = document.createElement("option");
+      opt.value = s.id;
+      opt.textContent = formatSession(s);
+      return opt;
+    }));
+    sessionSelect.disabled = sessions.length === 0;
+    if (sessions.length === 0) {
+      selectSession(null);
+      return;
+    }
+    const ids = new Set(sessions.map((s) => s.id));
+    let next = activeSession;
+    if (pendingSession && ids.has(pendingSession)) {
+      next = pendingSession;
+      pendingSession = null;
+    } else if (!next || !ids.has(next)) {
+      next = sessions[0].id;
+    }
+    sessionSelect.value = next;
+    selectSession(next);
+  } catch {
+    // Offline; retry on next poll.
+  }
+}
+
 window.addEventListener("resize", redraw);
-connect();
-refreshNotes();
-setInterval(refreshNotes, 2000);
+if (MULTI) {
+  sessionBar.hidden = false;
+  const match = location.pathname.match(/^\/view\/sessions\/([^/]+)$/);
+  if (match) pendingSession = decodeURIComponent(match[1]);
+  sessionSelect.addEventListener("change", () => {
+    pendingSession = null;
+    selectSession(sessionSelect.value || null);
+  });
+  closeSessionButton.addEventListener("click", async () => {
+    if (!activeSession) return;
+    closeSessionButton.disabled = true;
+    try {
+      await fetch(`/view/sessions/${encodeURIComponent(activeSession)}`, { method: "DELETE" });
+    } catch {}
+    await refreshSessions();
+  });
+  selectSession(null);
+  refreshSessions();
+  setInterval(refreshSessions, 2000);
+  setInterval(refreshNotes, 2000);
+} else {
+  connect();
+  refreshNotes();
+  setInterval(refreshNotes, 2000);
+}
 </script>
 </body>
 </html>

@@ -65,7 +65,7 @@ async fn stream(upgrade: WebSocketUpgrade, State(state): State<ViewerState>) -> 
 
 /// Sends the current frame, then every new one, until the viewer goes away. Each message is
 /// the frame's sequence number (8 bytes, big-endian) followed by the JPEG.
-async fn send_frames(mut socket: WebSocket, feed: FrameFeed) {
+pub(crate) async fn send_frames(mut socket: WebSocket, feed: FrameFeed) {
     let mut frames = feed.subscribe();
     loop {
         let frame = frames.borrow_and_update().clone();
@@ -84,6 +84,10 @@ async fn send_frames(mut socket: WebSocket, feed: FrameFeed) {
 
 /// The batches the person sent, oldest first, with the agent's replies.
 async fn statuses(State(state): State<ViewerState>) -> Json<Vec<BatchStatusView>> {
+    statuses_for(&state)
+}
+
+pub(crate) fn statuses_for(state: &ViewerState) -> Json<Vec<BatchStatusView>> {
     Json(
         state
             .store
@@ -99,6 +103,13 @@ async fn statuses(State(state): State<ViewerState>) -> Json<Vec<BatchStatusView>
 async fn annotate(
     State(state): State<ViewerState>,
     Json(batch): Json<BatchInput>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    annotate_for(&state, batch).await
+}
+
+pub(crate) async fn annotate_for(
+    state: &ViewerState,
+    batch: BatchInput,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let unavailable =
         |err: wayai_core::CommandError| (StatusCode::SERVICE_UNAVAILABLE, err.to_string());

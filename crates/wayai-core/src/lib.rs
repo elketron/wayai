@@ -24,6 +24,8 @@ mod scale;
 mod screen_diff;
 mod screen_point;
 mod screenshot;
+mod session_backend;
+mod session_id;
 mod stored_batch;
 mod touch_gesture;
 pub mod visual_diff;
@@ -36,7 +38,7 @@ pub use command::{Command, Reply};
 pub use command_sink::CommandSink;
 pub use error::{
     AnnotationError, CommandError, KeyComboError, NameError, ResolutionError, ScaleError,
-    ScreenshotError, TouchError,
+    ScreenshotError, SessionError, TouchError,
 };
 pub use finger_path::FingerPath;
 pub use frame_stats::FrameStats;
@@ -51,5 +53,7 @@ pub use scale::Scale;
 pub use screen_diff::ScreenDiff;
 pub use screen_point::ScreenPoint;
 pub use screenshot::Screenshot;
+pub use session_backend::{CompositorFactory, ManagedCompositor};
+pub use session_id::SessionId;
 pub use stored_batch::{AgentReply, BatchStatus, StoredBatch};
 pub use touch_gesture::TouchGesture;

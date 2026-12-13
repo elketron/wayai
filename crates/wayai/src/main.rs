@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -12,12 +13,12 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
-use wayai_compositor::{CompositorConfig, RendererChoice};
-use wayai_core::RecordingName;
-use wayai_core::{AnnotationStore, CommandSink, Resolution};
+use wayai_compositor::{CompositorConfig, CompositorSpawner, RendererChoice};
+use wayai_core::{AnnotationStore, RecordingName, Resolution};
 use wayai_find::A11yBus;
 use wayai_mcp::{GoldenStore, Shared, TextFinder, WayaiServer};
 use wayai_record::Recorder;
+use wayai_sessions::{SessionRegistry, SessionRegistryConfig};
 
 /// A Wayland compositor operated by an LLM over MCP.
 #[derive(Debug, Parser)]
@@ -72,6 +73,14 @@ struct Args {
     /// exit: status 0 if every check passed, 1 if not. Serves no MCP or viewer.
     #[arg(long)]
     replay: Option<String>,
+
+    /// Maximum number of concurrent compositor sessions.
+    #[arg(long, default_value_t = 8)]
+    max_sessions: usize,
+
+    /// Close sessions with no MCP activity for this many seconds (0 disables idle cleanup).
+    #[arg(long, default_value_t = 1800)]
+    session_timeout: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -150,7 +159,8 @@ fn start_a11y(disabled: bool) -> Option<A11yBus> {
     }
 }
 
-/// The normal mode: the compositor plus MCP and the viewer, until a signal.
+/// The normal mode: multi-session MCP and viewer server until a signal. Each connecting
+/// agent gets its own Wayland compositor (or attaches to a named session via `?session=NAME`).
 async fn run(args: Args, session: Session) -> Result<()> {
     let Session {
         renderer,
@@ -159,43 +169,52 @@ async fn run(args: Args, session: Session) -> Result<()> {
         app_env,
         finder,
     } = session;
+    if args.max_sessions == 0 {
+        anyhow::bail!("--max-sessions must be at least 1");
+    }
+    let auto_record = args.record.as_deref().map(RecordingName::new).transpose()?;
+    let idle_timeout =
+        (args.session_timeout > 0).then(|| Duration::from_secs(args.session_timeout));
     let listener = TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("could not listen on {}", args.listen))?;
-    let compositor = wayai_compositor::spawn(CompositorConfig {
+    let spawner = CompositorSpawner::new(CompositorConfig {
         resolution: args.resolution,
         socket_name: None,
         xwayland: !args.no_xwayland,
         renderer,
         app_env,
-    })?;
-    tracing::info!(
-        resolution = %args.resolution,
-        wayland_display = ?compositor.socket_name(),
-        "wayai ready"
+    });
+    let registry = SessionRegistry::new(
+        Arc::new(spawner),
+        SessionRegistryConfig {
+            recordings_root: recorder.root().to_path_buf(),
+            max_sessions: args.max_sessions,
+            idle_timeout,
+            auto_record,
+            default_resolution: args.resolution,
+        },
     );
 
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
-    let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
-    if let Some(name) = &args.record {
-        let name = RecordingName::new(name)?;
-        let dir = recorder.start(name, Arc::clone(&sink), args.resolution, Vec::new())?;
-        tracing::info!(dir = %dir.display(), "recording");
-    }
+    registry.start_reaper(shutdown.clone());
+
     let served = serve(
-        sink,
+        Arc::clone(&registry),
         goldens,
-        recorder,
         finder,
         &args.ocr_lang,
+        args.resolution,
+        args.max_sessions,
+        args.session_timeout,
         listener,
         shutdown,
     )
     .await;
 
     tracing::info!("shutting down");
-    tokio::task::spawn_blocking(move || compositor.shutdown()).await??;
+    registry.shutdown_all().await;
     served
 }
 
@@ -210,13 +229,19 @@ fn renderer_choice(renderer: RendererArg, node: Option<PathBuf>) -> Result<Rende
     }
 }
 
-/// Serves the MCP endpoint and the browser viewer together until `shutdown`.
+/// Serves the multi-session MCP endpoint and browser viewer together until `shutdown`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single top-level wiring call in main"
+)]
 async fn serve(
-    sink: Arc<dyn CommandSink>,
+    registry: Arc<SessionRegistry>,
     goldens: GoldenStore,
-    recorder: Recorder,
     finder: TextFinder,
     ocr_lang: &str,
+    resolution: Resolution,
+    max_sessions: usize,
+    session_timeout: u64,
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -225,33 +250,30 @@ async fn serve(
     if !loopback_only {
         tracing::warn!(%address, "MCP and viewer are reachable from the network");
     }
-    let annotations = Arc::new(AnnotationStore::default());
     tracing::info!(dir = %goldens.dir().display(), "golden screenshots");
-    let shared = Shared {
-        sink: Arc::clone(&sink),
-        annotations: Arc::clone(&annotations),
-        goldens: Arc::new(goldens),
-        recorder: recorder.clone(),
+    let app = wayai_mcp::sessions_router(
+        Arc::clone(&registry),
+        Arc::new(goldens),
         finder,
-    };
-    let app = wayai_mcp::router(shared, loopback_only, &shutdown).merge(wayai_viewer::router(
-        sink,
-        annotations,
-        recorder.clone(),
+        loopback_only,
+        &shutdown,
+    )
+    .merge(wayai_viewer::sessions_router(
+        registry,
         ocr_lang,
         loopback_only,
     ));
     tracing::info!(
         mcp = %format!("http://{address}/mcp"),
         viewer = %format!("http://{address}/view"),
+        %resolution,
+        max_sessions,
+        session_timeout_s = session_timeout,
         "serving"
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown.cancelled_owned())
         .await?;
-    if recorder.active().is_some() {
-        recorder.stop()?;
-    }
     Ok(())
 }
 

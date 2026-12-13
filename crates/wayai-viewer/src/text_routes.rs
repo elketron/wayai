@@ -15,7 +15,11 @@ use crate::viewer_state::ViewerState;
 /// The labels OCR finds on frame `seq` (its sequence number in the stream): `{seq, width, height, labels: [{text, x, y, width,
 /// height}]}` in frame pixels. 404 once the frame is no longer kept; 503 without tesseract.
 pub async fn boxes(State(state): State<ViewerState>, Path(seq): Path<u64>) -> Response {
-    if let Some(cached) = cached(&state, seq) {
+    boxes_for(&state, seq).await
+}
+
+pub async fn boxes_for(state: &ViewerState, seq: u64) -> Response {
+    if let Some(cached) = cached(state, seq) {
         return Json(cached.as_ref().clone()).into_response();
     }
     let Some(frame) = state.feed.frame(seq) else {

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -8,7 +9,9 @@ use wayai_core::{Command, CommandSink, RecordingName, Resolution, Screenshot, re
 use crate::encode;
 use crate::error::RecordError;
 use crate::session::Session;
-use crate::timeline::{RecordingMeta, RecordingSummary, TimelineEvent, ToolCallRecord};
+use crate::timeline::{
+    AutoStopped, RecordingMeta, RecordingSummary, TimelineEvent, ToolCallRecord,
+};
 
 /// How often the screen is captured while recording; only changed frames are kept.
 const FRAME_INTERVAL: Duration = Duration::from_millis(200);
@@ -21,6 +24,8 @@ const MAX_RESULT_CHARS: usize = 2000;
 pub struct Recorder {
     root: PathBuf,
     active: Arc<Mutex<Option<Session>>>,
+    auto_stopped: Arc<Mutex<Option<AutoStopped>>>,
+    next_run: Arc<AtomicU64>,
 }
 
 impl Recorder {
@@ -28,6 +33,8 @@ impl Recorder {
         Self {
             root: root.into(),
             active: Arc::default(),
+            auto_stopped: Arc::default(),
+            next_run: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -43,7 +50,9 @@ impl Recorder {
     }
 
     /// Starts recording into a new directory `name`, capturing the screen through `sink`.
-    /// Call from within a tokio runtime: it starts the capture task.
+    /// When `max_duration` is `Some`, the recording stops and finalizes automatically after
+    /// that limit if [`Self::stop`] is not called first. Call from within a tokio runtime:
+    /// it starts the capture task.
     ///
     /// # Errors
     /// Already recording, the name is taken, or the directory cannot be created.
@@ -53,6 +62,7 @@ impl Recorder {
         sink: Arc<dyn CommandSink>,
         screen: Resolution,
         apps_at_start: Vec<String>,
+        max_duration: Option<Duration>,
     ) -> Result<PathBuf, RecordError> {
         let mut active = self.lock();
         if let Some(session) = active.as_ref() {
@@ -73,9 +83,24 @@ impl Recorder {
             apps_at_start,
             duration_ms: None,
         };
+        let run_id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let cancel = CancellationToken::new();
-        *active = Some(Session::create(name, dir.clone(), meta, cancel.clone())?);
-        tokio::spawn(capture(sink, Arc::clone(&self.active), cancel));
+        *active = Some(Session::create(
+            run_id,
+            name,
+            dir.clone(),
+            meta,
+            cancel.clone(),
+        )?);
+        *lock_auto(&self.auto_stopped) = None;
+        tokio::spawn(capture(
+            sink,
+            Arc::clone(&self.active),
+            Arc::clone(&self.auto_stopped),
+            run_id,
+            cancel,
+            max_duration,
+        ));
         Ok(dir)
     }
 
@@ -86,6 +111,13 @@ impl Recorder {
     pub fn stop(&self) -> Result<RecordingSummary, RecordError> {
         let session = self.lock().take().ok_or(RecordError::NotRecording)?;
         session.finish()
+    }
+
+    /// Returns and clears the summary of the most recent recording that stopped automatically
+    /// at its max duration, if any.
+    #[must_use]
+    pub fn take_auto_stopped(&self) -> Option<AutoStopped> {
+        lock_auto(&self.auto_stopped).take()
     }
 
     /// Logs a tool call to the recording in progress, if any.
@@ -148,17 +180,29 @@ fn lock(active: &Mutex<Option<Session>>) -> MutexGuard<'_, Option<Session>> {
     active.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Captures changed frames into the session until `cancel` (the session's token) fires.
+fn lock_auto(auto_stopped: &Mutex<Option<AutoStopped>>) -> MutexGuard<'_, Option<AutoStopped>> {
+    auto_stopped.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Captures changed frames into the session until `cancel` fires or `max_duration` elapses.
 async fn capture(
     sink: Arc<dyn CommandSink>,
     active: Arc<Mutex<Option<Session>>>,
+    auto_stopped: Arc<Mutex<Option<AutoStopped>>>,
+    run_id: u64,
     cancel: CancellationToken,
+    max_duration: Option<Duration>,
 ) {
     let mut previous: Option<Screenshot> = None;
     let mut ticker = tokio::time::interval(FRAME_INTERVAL);
+    let deadline = max_duration.map(|limit| tokio::time::Instant::now() + limit);
     loop {
         tokio::select! {
             () = cancel.cancelled() => return,
+            () = sleep_until_opt(deadline) => {
+                auto_stop(&active, &auto_stopped, run_id, max_duration);
+                return;
+            }
             _ = ticker.tick() => {}
         }
         let Ok(shot) = request(sink.as_ref(), Command::Screenshot).await else {
@@ -172,6 +216,44 @@ async fn capture(
             Err(err) => tracing::warn!(%err, "could not encode a recording frame"),
         }
         previous = Some(shot);
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Finalizes the active recording if it is still `run_id` when its max duration expires.
+fn auto_stop(
+    active: &Mutex<Option<Session>>,
+    auto_stopped: &Mutex<Option<AutoStopped>>,
+    run_id: u64,
+    max_duration: Option<Duration>,
+) {
+    let session = {
+        let mut guard = lock(active);
+        if guard.as_ref().is_none_or(|s| s.run_id() != run_id) {
+            return;
+        }
+        guard.take()
+    };
+    let Some(session) = session else {
+        return;
+    };
+    let limit = max_duration.unwrap_or_default();
+    match session.finish() {
+        Ok(summary) => {
+            tracing::info!(
+                name = %summary.name,
+                limit_secs = limit.as_secs(),
+                "recording reached max duration and stopped automatically"
+            );
+            *lock_auto(auto_stopped) = Some(AutoStopped { summary, limit });
+        }
+        Err(err) => tracing::warn!(%err, "could not finalize auto-stopped recording"),
     }
 }
 
@@ -225,6 +307,7 @@ mod tests {
                 Arc::clone(&sink),
                 screen,
                 vec!["kwrite".into()],
+                None,
             )
             .unwrap();
         let checkpoint = recorder.save_checkpoint(b"png").unwrap();
@@ -271,16 +354,44 @@ mod tests {
         let sink: Arc<dyn CommandSink> = Arc::new(StillScreen);
 
         recorder
-            .start(name("a"), Arc::clone(&sink), screen, Vec::new())
+            .start(name("a"), Arc::clone(&sink), screen, Vec::new(), None)
             .unwrap();
-        let second = recorder.start(name("b"), Arc::clone(&sink), screen, Vec::new());
+        let second = recorder.start(name("b"), Arc::clone(&sink), screen, Vec::new(), None);
         assert!(matches!(second, Err(RecordError::AlreadyRecording(_))));
         recorder.stop().unwrap();
-        let reused = recorder.start(name("a"), Arc::clone(&sink), screen, Vec::new());
+        let reused = recorder.start(name("a"), Arc::clone(&sink), screen, Vec::new(), None);
 
         assert!(matches!(reused, Err(RecordError::Exists { .. })));
         assert!(matches!(recorder.stop(), Err(RecordError::NotRecording)));
         assert!(crate::checkpoint(&root, &name("a"), "../meta.json").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_stops_when_max_duration_expires() {
+        let root = temp_root("autostop");
+        let recorder = Recorder::new(&root);
+        let screen = Resolution::new(8, 6).unwrap();
+        let sink: Arc<dyn CommandSink> = Arc::new(StillScreen);
+
+        recorder
+            .start(
+                name("capped"),
+                sink,
+                screen,
+                Vec::new(),
+                Some(Duration::from_millis(250)),
+            )
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(450)).await;
+
+        assert!(recorder.active().is_none());
+        let stopped = recorder.take_auto_stopped().expect("auto-stopped summary");
+        assert_eq!(stopped.summary.name, "capped");
+        assert!(stopped.summary.duration_ms.is_some());
+        assert!(recorder.take_auto_stopped().is_none());
+        let timeline = crate::load(&root, &name("capped")).unwrap();
+        assert!(timeline.meta.duration_ms.is_some());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

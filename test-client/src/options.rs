@@ -13,6 +13,8 @@ pub struct Options {
     pub clipboard: ClipboardTask,
     pub animation: Option<Animation>,
     pub a11y: bool,
+    /// X11 only: open a secondary window after the first draw ("utility" or "dialog").
+    pub x11_secondary: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +32,7 @@ pub fn from_args() -> Result<Options> {
         clipboard: ClipboardTask::None,
         animation: None,
         a11y: false,
+        x11_secondary: None,
     };
     let mut side = 40;
     let mut args = std::env::args().skip(1);
@@ -44,6 +47,7 @@ pub fn from_args() -> Result<Options> {
                 options.animation = Some(Animation { frames, side: 0 });
             }
             "--damage-side" => side = value()?.parse().context("--damage-side takes pixels")?,
+            "--x11-secondary" => options.x11_secondary = Some(value()?),
             other => bail!("unknown argument {other:?}"),
         }
     }

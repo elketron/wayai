@@ -222,6 +222,9 @@ pub struct ClickTextParams {
 pub struct RecordingParams {
     /// Name of the recording: letters, digits, '-', '_' and '.'.
     pub name: String,
+    /// Maximum recording length in seconds (default 120 = 2 minutes, at most 3600).
+    /// Recording stops automatically at this limit if `stop_recording` has not been called.
+    pub max_duration_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -21,13 +21,14 @@ One process owns the screen, all input and the MCP server.
 
 ```
 crates/
-  wayai-core/        Command/Response types, AppId, geometry, errors. No smithay, no tokio.
+  wayai-core/        Command/Response types, AppId, SessionId, geometry, errors. No smithay, no tokio.
+  wayai-sessions/    SessionRegistry, per-session compositor + annotations + recorder lifecycle, idle reaper
   wayai-compositor/  smithay: state, xdg-shell, renderer, input injection, app stack, processes
   wayai-mcp/         rmcp server, tool schemas, tool <-> Command translation
-  wayai-viewer/      browser viewer: /view page + /view/ws JPEG frame stream, recording player
+  wayai-viewer/      browser viewer: /view page + session switcher + JPEG frame stream, recording player
   wayai-record/      session recording: frames + timeline on disk, reading them back
   wayai-find/        finding UI by text: private AT-SPI bus + tree walker, tesseract OCR
-  wayai/             binary: CLI args, wires event loop + runtime + channel together
+  wayai/             binary: CLI args, wires sessions + runtime + HTTP server together
 test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 twin that draw known
                      patterns and log received input
 ```
@@ -38,10 +39,22 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
 - **Crate boundaries:** `wayai-mcp` never sees smithay types; `wayai-compositor` never sees MCP
   types. `wayai-core` is the contract between them.
 - **MCP transport:** streamable HTTP, bound to localhost by default.
-- **Viewer:** `/view` on the same address streams the screen to a browser over a WebSocket
-  (JPEG frames prefixed with a sequence number, ~10 fps, only while someone watches and
-  only when the screen changed). It shows what agent screenshots show; viewer chrome lives
-  only in the page. On loopback, MCP and viewer both refuse non-loopback `Host` headers.
+- **Sessions:** multiple agents connect to the same server (`/mcp`) and each gets its own
+  isolated Wayland compositor, Xwayland display, `AnnotationStore` and `Recorder`, managed by
+  `SessionRegistry` in `wayai-sessions`. Plain `/mcp` opens an ephemeral session (`s-1`, `s-2`,
+  …) that tears down as soon as its MCP connection closes; `/mcp?session=NAME` (or header
+  `X-Wayai-Session`) creates or reattaches to a named session that survives reconnects.
+  `--max-sessions` (default 8) caps concurrent compositors; `--session-timeout` (default 1800s,
+  0 to disable) reaps idle sessions, and the viewer can close any session via
+  `DELETE /view/sessions/{id}`. Sessions are created lazily on MCP `initialize` (so 0
+  compositors run while idle).
+- **Viewer:** `/view` on the same address includes a session switcher (`GET /view/sessions`)
+  and direct `/view/sessions/{id}` URLs; each session streams its screen over a WebSocket at
+  `/view/sessions/{id}/ws` (JPEG frames prefixed with a sequence number, ~10 fps, only while
+  someone watches and only when the screen changed) and exposes session-scoped annotations
+  and OCR text boxes (`/view/sessions/{id}/annotations`, `/view/sessions/{id}/text/{seq}`).
+  It shows what agent screenshots show; viewer chrome lives only in the page. On loopback,
+  MCP and viewer both refuse non-loopback `Host` headers.
 - **Annotations:** the person draws in the viewer page (pen, arrow, box, highlight,
   comment; the laser pointer is never sent) on a frozen frame and sends a batch to
   `POST /view/annotations`. Batches live in a shared `AnnotationStore` (history of 50) with
@@ -69,13 +82,16 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   an optional timeout to wait for a match; a failure is a tool error with the differing
   count, their bounds and a golden | current | diff image. The comparison is pure
   (`wayai_core::visual_diff`); storage lives in `wayai-mcp` (`GoldenStore`).
-- **Recording and replay:** a `Recorder` (shared by MCP and the viewer, one recording at a
-  time) writes `<recordings>/<name>/`: `meta.json`, changed frames at 5 fps as JPEG
-  (`frames/`, `frames.jsonl`), and `events.jsonl` with every MCP tool call (logged by the
-  `call_tool` wrapper; recording control and `replay` are not logged) and every annotation
-  batch. Each agent screenshot also saves a cursor-free checkpoint PNG. The viewer plays
-  recordings at `/view/recordings`. `replay` (and `wayai --replay NAME`, exit status for CI)
-  starts from an empty screen, runs recorded actions again through the same tool methods
+- **Recording and replay:** each session has a `Recorder` (shared by MCP and the viewer, one
+  recording at a time per session) writing `<recordings>/<name>/`: `meta.json`, changed frames
+  at 5 fps as JPEG (`frames/`, `frames.jsonl`), and `events.jsonl` with every MCP tool call
+  (logged by the `call_tool` wrapper; recording control and `replay` are not logged) and every
+  annotation batch. MCP `start_recording` defaults to a 2-minute (`120 s`) `max_duration_secs`
+  safety cap (configurable up to `3600 s`) so forgotten recordings stop and finalize
+  automatically; a later `stop_recording` reports the auto-stopped summary. Each agent
+  screenshot also saves a cursor-free checkpoint PNG. The viewer plays recordings at
+  `/view/recordings`. `replay` (and `wayai --replay NAME`, exit status for CI) starts from an
+  empty screen, runs recorded actions again through the same tool methods
   (`WayaiServer::replay_step`), remaps app ids from launch results, waits for the screen to
   settle after each action, compares every checkpoint with a timeout, and re-runs recorded
   `assert_screen` calls.
@@ -124,14 +140,17 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   drawn at (0,0) on black. A window joins the stack only after its first buffer, so the
   previous app stays visible until the new one has drawn.
 - **Xwayland:** started with the compositor (`--no-xwayland` to skip; wayai runs
-  Wayland-only if it fails). Apps get its `DISPLAY`, never the host's. X11 windows join the
-  same stack as Wayland ones; override-redirect windows (menus, tooltips) are drawn above
-  the visible window. X11 windows are tied to apps by the owning pid from the X-Resource
-  extension (fallback `_NET_WM_PID`) and its process group. Text outside the US layout is
-  typed into X11 windows by writing the X server's keyboard mapping directly on the spare
-  keycodes, because Xwayland does not reliably pass Wayland keymap changes on to X11 apps.
-  Keymaps are only switched back when needed, since X11 apps fetch the new mapping after
-  the fact.
+  Wayland-only if it fails). Apps get its `DISPLAY`, never the host's. Managed `Normal` and
+  `Dialog` X11 windows join the same fullscreen stack as Wayland ones; override-redirect
+  windows and managed `Menu`/`DropdownMenu`/`PopupMenu`/`Tooltip` windows are drawn as
+  overlays at their own geometry; auxiliary chrome (`Utility`, `Toolbar`, `Splash`,
+  `Notification`, such as the Android emulator's floating side toolbar) is mapped at its own
+  geometry and kept off the main stack so it cannot cover the app. X11 windows are tied to
+  apps by the owning pid from the X-Resource extension (fallback `_NET_WM_PID`) and its
+  process group. Text outside the US layout is typed into X11 windows by writing the X
+  server's keyboard mapping directly on the spare keycodes, because Xwayland does not
+  reliably pass Wayland keymap changes on to X11 apps. Keymaps are only switched back when
+  needed, since X11 apps fetch the new mapping after the fact.
 - **Clipboard:** clipboard and primary selection are shared by all apps. The keyboard focus
   owner gets the Wayland offers; the X11 window manager bridges both selections both ways
   (any X11 client may access them, so `xclip`-style tools work). Selections Wayland apps set

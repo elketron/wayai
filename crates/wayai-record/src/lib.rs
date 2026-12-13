@@ -21,5 +21,6 @@ pub use error::RecordError;
 pub use reader::{checkpoint, frame, list, load};
 pub use recorder::Recorder;
 pub use timeline::{
-    FrameEntry, RecordingMeta, RecordingSummary, Timeline, TimelineEvent, ToolCallRecord,
+    AutoStopped, FrameEntry, RecordingMeta, RecordingSummary, Timeline, TimelineEvent,
+    ToolCallRecord,
 };

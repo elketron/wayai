@@ -22,13 +22,24 @@ Requires Linux, a Rust toolchain (pinned in `rust-toolchain.toml`), and Xwayland
 cargo run --release -p wayai
 ```
 
-Then point an MCP client at it, e.g. Claude Code:
+Then point one or more MCP clients at it, e.g. Claude Code:
 
 ```sh
 claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
+# or attach to a named session that persists across reconnects:
+claude mcp add --transport http wayai-android "http://127.0.0.1:7878/mcp?session=android"
 ```
 
-and watch the session at <http://127.0.0.1:7878/view>.
+Each connecting agent gets its own isolated Wayland compositor (and Xwayland display).
+Watch and switch between live sessions at <http://127.0.0.1:7878/view> (or directly at
+`/view/sessions/<id>`).
+
+## Agent skill
+
+Ready-to-use skill instructions for LLM agents live in [`skills/wayai/`](skills/wayai/SKILL.md)
+(with focused references for the Android emulator and visual testing/recording). Copy or
+symlink `skills/wayai` into your agent's skills directory (e.g. `~/.claude/skills/`,
+`~/.agents/skills/`, or `~/.gemini/config/skills/`).
 
 Options:
 
@@ -45,6 +56,8 @@ Options:
 | `--recordings DIR` | `~/.local/share/wayai/recordings` | Where session recordings are kept |
 | `--record NAME` | | Record the session from the start |
 | `--replay NAME` | | Replay a recording in a fresh session, print the report, exit 1 on failure |
+| `--max-sessions N` | `8` | Maximum number of concurrent compositor sessions |
+| `--session-timeout SECS` | `1800` | Close sessions idle for this many seconds (`0` disables idle cleanup) |
 
 `RUST_LOG` controls logging (default `info`, to stderr).
 
@@ -61,14 +74,15 @@ Options:
 | `wait`, `wait_for_change`, `wait_until_settled` | Pause, wait until the screen changes, or until it stops changing |
 | `frame_stats` | An app's frame rate, jank and time to first frame |
 | `save_golden`, `assert_screen`, `list_goldens` | Visual assertions: compare the screen (or a region) with a saved golden screenshot |
-| `start_recording`, `stop_recording`, `list_recordings`, `replay` | Record a session (screen + timeline of actions and annotations), watch it at `/view/recordings`, replay it as a regression test |
+| `start_recording`, `stop_recording`, `list_recordings`, `replay` | Record a session (screen + timeline of actions and annotations; auto-stops after 2 min by default via `max_duration_secs`), watch it at `/view/recordings`, replay it as a regression test |
 | `annotations`, `reply_annotation` | Read what the person drew in the viewer, answer and resolve it |
 
 ## Layout
 
 ```
 crates/
-  wayai-core/        shared types: commands, geometry, screenshots, annotations
+  wayai-core/        shared types: commands, geometry, screenshots, annotations, session ids
+  wayai-sessions/    multi-session registry, per-session lifecycle and idle reaper
   wayai-compositor/  smithay compositor: rendering, input injection, app stack, Xwayland
   wayai-mcp/         MCP server (streamable HTTP)
   wayai-viewer/      browser viewer, annotation endpoints and recording player
