@@ -39,6 +39,7 @@ impl SessionsViewerState {
             feed: media.feed,
             store: session.annotations(),
             sink: session.sink(),
+            drive: session.drive(),
             recorder: session.recorder().clone(),
             ocr_lang: self.ocr_lang.clone(),
             text_boxes: media.text_boxes,
@@ -62,9 +63,12 @@ impl SessionsViewerState {
         {
             return existing.clone();
         }
+        let lifetime = Arc::clone(session);
         let media = SessionMedia {
             session: Arc::clone(session),
-            feed: FrameFeed::start(session.sink()),
+            feed: FrameFeed::start_until(session.sink(), session.drive(), async move {
+                lifetime.closed().await;
+            }),
             text_boxes: Arc::default(),
         };
         cache.insert(id.clone(), media.clone());

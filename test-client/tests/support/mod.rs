@@ -12,6 +12,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use client_process::ClientProcess;
+use rmcp::ServiceExt;
+use rmcp::model::ClientConfig;
+use rmcp::service::{RoleClient, RunningService};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request as SocketRequest;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use wayai_access::{Access, Token};
 use wayai_compositor::{CompositorConfig, CompositorHandle, RendererChoice, RunningCompositor};
 use wayai_core::{
     AppId, AppInfo, AppLogs, Command, CommandError, InputAction, LaunchSpec, Resolution,
@@ -37,8 +46,58 @@ pub fn shared(
         annotations,
         goldens: std::sync::Arc::new(wayai_mcp::GoldenStore::new(dir.join("goldens"))),
         recorder: wayai_record::Recorder::new(dir.join("recordings")),
+        drive: std::sync::Arc::new(wayai_core::DriveControl::new(true)),
         finder: wayai_mcp::TextFinder::new(None, "eng"),
     }
+}
+
+/// The token every test server asks for, made once per test binary.
+pub fn token() -> &'static Token {
+    static TOKEN: std::sync::OnceLock<Token> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| Token::generate().expect("the system has random bytes"))
+}
+
+/// The access rule test servers run under: as the binary by default, with [`token`].
+pub fn access() -> Access {
+    Access::with_token(token().clone(), "/nonexistent/wayai-test-token")
+        .expect("the system has random bytes")
+}
+
+/// The `Authorization` header value that presents [`token`].
+pub fn bearer() -> String {
+    format!("Bearer {}", token().expose())
+}
+
+pub type McpClient = RunningService<RoleClient, ClientConfig>;
+
+/// An MCP client for the endpoint at `url` that presents [`token`].
+pub async fn mcp_client(url: impl Into<String>) -> McpClient {
+    let config = StreamableHttpClientTransportConfig::with_uri(url.into())
+        .auth_header(token().expose().to_owned());
+    ClientConfig::default()
+        .serve(StreamableHttpClientTransport::from_config(config))
+        .await
+        .expect("the MCP client connects")
+}
+
+pub type ViewerSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A WebSocket handshake for `/view/ws` at `address` that presents [`token`].
+pub fn viewer_socket_request(address: std::net::SocketAddr) -> SocketRequest {
+    let mut request = format!("ws://{address}/view/ws")
+        .into_client_request()
+        .expect("the address makes a valid URL");
+    let bearer = bearer().parse().expect("a token is a valid header value");
+    request.headers_mut().insert("authorization", bearer);
+    request
+}
+
+/// The viewer's frame and input socket at `address`, opened with [`token`].
+pub async fn viewer_socket(address: std::net::SocketAddr) -> ViewerSocket {
+    let (socket, _) = tokio_tungstenite::connect_async(viewer_socket_request(address))
+        .await
+        .expect("the viewer socket opens");
+    socket
 }
 
 pub const TIMEOUT: Duration = Duration::from_secs(10);

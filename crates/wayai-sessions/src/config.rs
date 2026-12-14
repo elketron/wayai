@@ -6,6 +6,8 @@ use wayai_core::{RecordingName, Resolution};
 /// Settings for [`crate::SessionRegistry`].
 #[derive(Debug, Clone)]
 pub struct SessionRegistryConfig {
+    /// Allow viewer input in each session.
+    pub drive_enabled: bool,
     /// Directory where session recordings are stored.
     pub recordings_root: PathBuf,
     /// Maximum number of compositors that may run at once.

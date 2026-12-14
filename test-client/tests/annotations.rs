@@ -6,17 +6,14 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use wayai_core::{AnnotationStore, CommandSink};
 
-type Client = RunningService<RoleClient, ClientConfig>;
+type Client = support::McpClient;
 
 /// Serves MCP and the viewer together, sharing one annotation store, like the binary.
 async fn serve(sink: Arc<dyn CommandSink>, shutdown: &CancellationToken) -> std::net::SocketAddr {
@@ -29,8 +26,11 @@ async fn serve(sink: Arc<dyn CommandSink>, shutdown: &CancellationToken) -> std:
     let store = Arc::new(AnnotationStore::default());
     let shared = support::shared(Arc::clone(&sink), Arc::clone(&store));
     let recorder = shared.recorder.clone();
-    let app = wayai_mcp::router(shared, true, shutdown)
-        .merge(wayai_viewer::router(sink, store, recorder, "eng", true));
+    let drive = Arc::clone(&shared.drive);
+    let app = wayai_mcp::router(shared, true, shutdown).merge(wayai_viewer::router(
+        sink, store, recorder, drive, "eng", true,
+    ));
+    let app = support::access().protect(app);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         axum::serve(listener, app)
@@ -44,8 +44,9 @@ async fn serve(sink: Arc<dyn CommandSink>, shutdown: &CancellationToken) -> std:
 async fn post_batch(address: std::net::SocketAddr, body: &Value) -> (String, String) {
     let body = body.to_string();
     let request = format!(
-        "POST /view/annotations HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /view/annotations HTTP/1.1\r\nHost: {address}\r\nAuthorization: {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        support::bearer(),
         body.len()
     );
     let mut stream = tokio::net::TcpStream::connect(address)
@@ -71,8 +72,11 @@ async fn post_batch(address: std::net::SocketAddr, body: &Value) -> (String, Str
 
 /// What the viewer page polls: the sent batches with the agent's replies.
 async fn statuses(address: std::net::SocketAddr) -> Value {
-    let request =
-        format!("GET /view/annotations HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let request = format!(
+        "GET /view/annotations HTTP/1.1\r\nHost: {address}\r\nAuthorization: {}\r\n\
+         Connection: close\r\n\r\n",
+        support::bearer()
+    );
     let mut stream = tokio::net::TcpStream::connect(address)
         .await
         .expect("the viewer accepts connections");
@@ -135,8 +139,7 @@ async fn agent_reads_what_a_person_annotated() {
     let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
     let shutdown = CancellationToken::new();
     let address = serve(sink, &shutdown).await;
-    let transport = StreamableHttpClientTransport::from_uri(format!("http://{address}/mcp"));
-    let client = ClientConfig::default().serve(transport).await.unwrap();
+    let client = support::mcp_client(format!("http://{address}/mcp")).await;
 
     let batch = json!({"frame": 0, "annotations": [
         {"kind": "box", "x": 20, "y": 20, "width": 60, "height": 40},
@@ -214,9 +217,7 @@ async fn a_batch_keeps_the_frame_it_was_drawn_on() {
     let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
     let shutdown = CancellationToken::new();
     let address = serve(sink, &shutdown).await;
-    let (mut stream, _) = tokio_tungstenite::connect_async(format!("ws://{address}/view/ws"))
-        .await
-        .unwrap();
+    let mut stream = support::viewer_socket(address).await;
     let Some(Ok(Message::Binary(first))) = stream.next().await else {
         panic!("the viewer streams a first frame");
     };
@@ -238,8 +239,7 @@ async fn a_batch_keeps_the_frame_it_was_drawn_on() {
     let (status, _) = post_batch(address, &batch).await;
     assert!(status.contains("200"), "{status}");
 
-    let transport = StreamableHttpClientTransport::from_uri(format!("http://{address}/mcp"));
-    let client = ClientConfig::default().serve(transport).await.unwrap();
+    let client = support::mcp_client(format!("http://{address}/mcp")).await;
     let read = call(&client, "annotations", json!({})).await;
     assert_eq!(
         png_pixel(&read, 0, 0),
@@ -257,8 +257,7 @@ async fn agent_replies_and_resolutions_reach_the_viewer() {
     let sink: Arc<dyn CommandSink> = Arc::new(compositor.handle().clone());
     let shutdown = CancellationToken::new();
     let address = serve(sink, &shutdown).await;
-    let transport = StreamableHttpClientTransport::from_uri(format!("http://{address}/mcp"));
-    let client = ClientConfig::default().serve(transport).await.unwrap();
+    let client = support::mcp_client(format!("http://{address}/mcp")).await;
     let batch = json!({"frame": 0, "annotations": [
         {"kind": "comment", "x": 10, "y": 10, "text": "make this bigger"}
     ]});

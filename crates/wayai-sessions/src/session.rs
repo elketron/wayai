@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use wayai_core::{AnnotationStore, CommandSink, ManagedCompositor, SessionId};
+use wayai_core::{AnnotationStore, CommandSink, DriveControl, ManagedCompositor, SessionId};
 use wayai_record::Recorder;
 
 use crate::info::SessionInfo;
@@ -15,6 +15,8 @@ pub struct Session {
     sink: Arc<dyn CommandSink>,
     annotations: Arc<AnnotationStore>,
     recorder: Recorder,
+    drive: Arc<DriveControl>,
+    closed: tokio_util::sync::CancellationToken,
     created_at: Instant,
     meta: Mutex<SessionMeta>,
     compositor: Mutex<Option<Box<dyn ManagedCompositor>>>,
@@ -26,6 +28,7 @@ impl Session {
         named: bool,
         compositor: Box<dyn ManagedCompositor>,
         recordings_root: PathBuf,
+        drive_enabled: bool,
         client: Option<String>,
     ) -> Self {
         let sink = compositor.sink();
@@ -35,6 +38,8 @@ impl Session {
             named,
             sink,
             annotations: Arc::new(AnnotationStore::default()),
+            drive: Arc::new(DriveControl::new(drive_enabled)),
+            closed: tokio_util::sync::CancellationToken::new(),
             recorder: Recorder::new(recordings_root),
             created_at: now,
             meta: Mutex::new(SessionMeta {
@@ -68,6 +73,11 @@ impl Session {
     }
 
     #[must_use]
+    pub fn drive(&self) -> Arc<DriveControl> {
+        Arc::clone(&self.drive)
+    }
+
+    #[must_use]
     pub fn recorder(&self) -> &Recorder {
         &self.recorder
     }
@@ -80,6 +90,11 @@ impl Session {
     /// Records MCP activity so the idle reaper keeps this session alive.
     pub fn touch(&self) {
         self.lock_meta().last_activity = Instant::now();
+    }
+
+    /// Wake viewer tasks even if the screen is static when the session closes.
+    pub async fn closed(&self) {
+        self.closed.cancelled().await;
     }
 
     /// Whether this session has already been closed.
@@ -133,6 +148,7 @@ impl Session {
     /// to be shut down off the async executor thread. Idempotent: at most one caller gets it.
     pub(crate) fn take_compositor(&self) -> Option<Box<dyn ManagedCompositor>> {
         self.lock_meta().closed = true;
+        self.closed.cancel();
         if self.recorder.active().is_some()
             && let Err(err) = self.recorder.stop()
         {

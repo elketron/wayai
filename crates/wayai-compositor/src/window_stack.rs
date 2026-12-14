@@ -2,6 +2,7 @@ use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
@@ -115,6 +116,14 @@ impl WindowStack {
         self.windows.last()
     }
 
+    /// The app's managed windows, mapped or pending (not X11 menus and tooltips).
+    pub fn of_app(&self, app: AppId) -> impl Iterator<Item = &Window> {
+        self.windows
+            .iter()
+            .chain(&self.pending)
+            .filter(move |window| app_of(window) == Some(app))
+    }
+
     /// The app's highest window in the stack.
     pub fn topmost_of_app(&self, app: AppId) -> Option<&Window> {
         self.windows
@@ -143,6 +152,25 @@ pub fn app_of(window: &Window) -> Option<AppId> {
     }
     let client = window.toplevel()?.wl_surface().client()?;
     client.get_data::<ClientState>()?.app
+}
+
+/// Configures a managed window to cover `area`, as it was when it first appeared: an xdg
+/// toplevel gets a configure with the new size (or keeps it for its initial configure, if it
+/// has not had one yet), an X11 window gets a `ConfigureNotify` through the window manager.
+pub fn fill(window: &Window, area: Rectangle<i32, Logical>) {
+    if let Some(x11) = window.x11_surface() {
+        if let Err(err) = x11.configure(area) {
+            tracing::warn!(%err, "could not resize X11 window");
+        }
+        return;
+    }
+    let Some(toplevel) = window.toplevel() else {
+        return;
+    };
+    toplevel.with_pending_state(|state| state.size = Some(area.size));
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_pending_configure();
+    }
 }
 
 pub fn title_of(window: &Window) -> Option<String> {

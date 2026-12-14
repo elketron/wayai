@@ -5,10 +5,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use test_client::event::ClientEvent;
 use tokio::net::TcpListener;
@@ -16,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use wayai_compositor::RunningCompositor;
 use wayai_core::CommandSink;
 
-type Client = RunningService<RoleClient, ClientConfig>;
+type Client = support::McpClient;
 
 /// A 320x200 compositor showing `test-client`, and an MCP client for it.
 async fn session() -> (RunningCompositor, Client, CancellationToken) {
@@ -40,13 +37,11 @@ async fn session() -> (RunningCompositor, Client, CancellationToken) {
     let annotations = Arc::new(wayai_core::AnnotationStore::default());
     tokio::spawn(wayai_mcp::serve(
         support::shared(sink, annotations),
+        support::access(),
         listener,
         shutdown.clone(),
     ));
-    let client = ClientConfig::default()
-        .serve(StreamableHttpClientTransport::from_uri(url))
-        .await
-        .expect("the MCP client connects");
+    let client = support::mcp_client(url).await;
     (compositor, client, shutdown)
 }
 

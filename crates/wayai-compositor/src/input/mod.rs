@@ -5,11 +5,13 @@ mod generated_keymap;
 mod key_lookup;
 mod key_position;
 mod keyboard;
+mod person;
 mod pointer;
 mod surface_at;
 mod touch;
 
 pub use key_lookup::KeyLookup;
+pub use person::apply as apply_person;
 use smithay::input::keyboard::XkbConfig;
 use wayai_core::{InputAction, Reply};
 

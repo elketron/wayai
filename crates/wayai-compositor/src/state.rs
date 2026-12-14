@@ -202,6 +202,9 @@ impl State {
                 let _ = reply.send(self.screenshot(None));
             }
             Command::Input(action, reply) => input::apply(self, action, reply),
+            Command::PersonInput(event, reply) => {
+                let _ = reply.send(input::apply_person(self, event));
+            }
             Command::Launch(spec, reply) => {
                 let _ = reply.send(apps::commands::launch(self, spec));
             }
@@ -216,6 +219,13 @@ impl State {
             }
             Command::Kill(id, reply) => apps::commands::kill(self, id, reply),
             Command::Restart(id, reply) => apps::commands::restart(self, id, reply),
+            Command::SetResolution {
+                app,
+                resolution,
+                reply,
+            } => {
+                let _ = reply.send(apps::commands::set_resolution(self, app, resolution));
+            }
             Command::FrameStats(app, reply) => {
                 let _ = reply.send(telemetry::frame_stats(self, app));
             }
@@ -313,12 +323,24 @@ impl State {
         Rectangle::from_size(geometry::logical_size(self.resolution_of(app)))
     }
 
+    /// The app the output is sized for: the arriving app, or else the visible one.
+    pub fn screen_app(&self) -> Option<AppId> {
+        self.arriving
+            .or_else(|| self.windows.visible().and_then(window_stack::app_of))
+    }
+
     /// Gives the output the arriving app's resolution, or else the visible app's.
     pub fn sync_output_resolution(&mut self) {
-        let app = self
-            .arriving
-            .or_else(|| self.windows.visible().and_then(window_stack::app_of));
-        self.set_output_resolution(self.resolution_of(app));
+        self.set_output_resolution(self.resolution_of(self.screen_app()));
+    }
+
+    /// Tells every window of `app`, shown or still waiting for its first buffer, to fill
+    /// the output at the app's resolution, after that resolution changed.
+    pub fn fit_app_windows(&self, app: AppId) {
+        let area = self.output_rect(Some(app));
+        for window in self.windows.of_app(app) {
+            window_stack::fill(window, area);
+        }
     }
 
     /// Resizes the output, and with it screenshots and the valid input area.

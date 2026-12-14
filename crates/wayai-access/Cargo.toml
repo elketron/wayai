@@ -1,0 +1,15 @@
+[package]
+name = "wayai-access"
+description = "Who may talk to wayai's HTTP listener: the same-origin rule and the shared token"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

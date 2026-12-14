@@ -89,6 +89,7 @@ impl SessionBacking {
         session.touch();
         Ok(Shared {
             sink: session.sink(),
+            drive: session.drive(),
             annotations: session.annotations(),
             goldens: Arc::clone(goldens),
             recorder: session.recorder().clone(),

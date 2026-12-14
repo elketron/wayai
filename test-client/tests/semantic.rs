@@ -6,10 +6,7 @@ mod support;
 
 use std::sync::Arc;
 
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use test_client::event::ClientEvent;
 use tokio::net::TcpListener;
@@ -18,7 +15,7 @@ use wayai_core::{AppId, CommandSink};
 use wayai_find::A11yBus;
 use wayai_mcp::TextFinder;
 
-type Client = RunningService<RoleClient, ClientConfig>;
+type Client = support::McpClient;
 
 const BTN_LEFT: u32 = 0x110;
 
@@ -54,11 +51,13 @@ async fn session() -> Option<Session> {
             .expect("a bound listener has an address")
     );
     let shutdown = CancellationToken::new();
-    tokio::spawn(wayai_mcp::serve(shared, listener, shutdown.clone()));
-    let client = ClientConfig::default()
-        .serve(StreamableHttpClientTransport::from_uri(url))
-        .await
-        .expect("the MCP client connects");
+    tokio::spawn(wayai_mcp::serve(
+        shared,
+        support::access(),
+        listener,
+        shutdown.clone(),
+    ));
+    let client = support::mcp_client(url).await;
     Some(Session {
         compositor,
         client,

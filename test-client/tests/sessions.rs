@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
 use rmcp::service::{RoleClient, RunningService};
@@ -55,6 +55,7 @@ async fn start_server(
     let registry = SessionRegistry::new(
         Arc::new(spawner),
         SessionRegistryConfig {
+            drive_enabled: true,
             recordings_root: dir.join("recordings"),
             max_sessions,
             idle_timeout,
@@ -226,6 +227,52 @@ async fn next_ws_frame(address: SocketAddr, path: &str) -> (u16, u16, Vec<u8>) {
             return (info.width, info.height, pixels);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drive_blocks_only_agents_in_the_viewed_session() {
+    let (address, registry, shutdown, server) = start_server(4, None).await;
+    let a = connect(address, "session=alpha").await.unwrap();
+    let b = connect(address, "session=beta").await.unwrap();
+    let (mut viewer, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/view/sessions/alpha/ws"))
+            .await
+            .unwrap();
+    viewer
+        .send(Message::Text(r#"{"t":"drive","on":true}"#.into()))
+        .await
+        .unwrap();
+    let control = registry.get(&"alpha".parse().unwrap()).unwrap().drive();
+    tokio::time::timeout(support::TIMEOUT, async {
+        while !control.is_driven() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let key = json!({"key":"space"});
+    let refused = call(&a, "key", key.clone()).await;
+    assert_eq!(refused.is_error, Some(true));
+    assert!(
+        text_of(&refused).contains("person"),
+        "{}",
+        text_of(&refused)
+    );
+    assert_ne!(call(&b, "key", key.clone()).await.is_error, Some(true));
+    drop(viewer);
+    tokio::time::timeout(support::TIMEOUT, async {
+        while control.is_driven() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_ne!(call(&a, "key", key).await.is_error, Some(true));
+    let _ = a.cancel().await;
+    let _ = b.cancel().await;
+    shutdown.cancel();
+    server.await.unwrap();
+    registry.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

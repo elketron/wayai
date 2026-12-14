@@ -3,12 +3,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
-use wayai_core::{Command, CommandSink, Screenshot, request};
+use wayai_core::{Command, CommandSink, DriveControl, Screenshot, request};
 
 use crate::frame::Frame;
 
 /// How often the screen is captured while someone is watching.
 const INTERVAL: Duration = Duration::from_millis(100);
+/// How often while a viewer drives: about 30 frames per second.
+const DRIVE_INTERVAL: Duration = Duration::from_millis(33);
 /// Recent frames kept so annotations can be stored with the frame they were drawn on.
 const KEPT_FRAMES: usize = 32;
 
@@ -16,24 +18,38 @@ const KEPT_FRAMES: usize = 32;
 /// viewer is subscribed, and publishes only frames that differ from the previous one.
 #[derive(Clone)]
 pub struct FrameFeed {
-    frames: watch::Sender<Arc<Frame>>,
+    frames: watch::Receiver<Arc<Frame>>,
     recent: Arc<Mutex<VecDeque<(u64, Screenshot)>>>,
 }
 
 impl FrameFeed {
     /// Starts the capture task on the current tokio runtime.
-    pub fn start(sink: Arc<dyn CommandSink>) -> Self {
-        let (frames, _) = watch::channel(Arc::new(Frame::default()));
+    pub fn start(sink: Arc<dyn CommandSink>, drive: Arc<DriveControl>) -> Self {
+        Self::start_until(sink, drive, std::future::pending())
+    }
+
+    pub fn start_until(
+        sink: Arc<dyn CommandSink>,
+        drive: Arc<DriveControl>,
+        closed: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
+        let (sender, frames) = watch::channel(Arc::new(Frame::default()));
         let feed = Self {
             frames,
             recent: Arc::default(),
         };
-        tokio::spawn(capture(sink, feed.clone()));
+        let recent = Arc::clone(&feed.recent);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = closed => {},
+                () = capture(sink, drive, sender, recent) => {},
+            }
+        });
         feed
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Arc<Frame>> {
-        self.frames.subscribe()
+        self.frames.clone()
     }
 
     /// The screenshot streamed as frame `seq`, if it is still kept.
@@ -44,25 +60,35 @@ impl FrameFeed {
             .find(|(kept, _)| *kept == seq)
             .map(|(_, shot)| shot.clone())
     }
-
-    fn publish(&self, seq: u64, shot: Screenshot, jpeg: Vec<u8>) {
-        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-        recent.push_back((seq, shot));
-        if recent.len() > KEPT_FRAMES {
-            recent.pop_front();
-        }
-        drop(recent);
-        self.frames.send_replace(Arc::new(Frame { seq, jpeg }));
-    }
 }
 
-async fn capture(sink: Arc<dyn CommandSink>, feed: FrameFeed) {
+async fn capture(
+    sink: Arc<dyn CommandSink>,
+    drive: Arc<DriveControl>,
+    frames: watch::Sender<Arc<Frame>>,
+    recent: Arc<Mutex<VecDeque<(u64, Screenshot)>>>,
+) {
     let mut previous: Option<Screenshot> = None;
     let mut seq = 0;
-    let mut ticker = tokio::time::interval(INTERVAL);
+    let mut period = INTERVAL;
+    let mut ticker = tokio::time::interval(period);
     loop {
         ticker.tick().await;
-        if feed.frames.receiver_count() == 0 {
+        let wanted = if drive.is_driven() {
+            DRIVE_INTERVAL
+        } else {
+            INTERVAL
+        };
+        if wanted != period {
+            period = wanted;
+            ticker = tokio::time::interval(period);
+            ticker.tick().await;
+        }
+        if frames.is_closed() {
+            return;
+        }
+        // The cached feed owns one receiver even when no viewer is watching.
+        if frames.receiver_count() == 1 {
             previous = None;
             continue;
         }
@@ -80,7 +106,14 @@ async fn capture(sink: Arc<dyn CommandSink>, feed: FrameFeed) {
             }
         };
         seq += 1;
-        feed.publish(seq, shot.clone(), jpeg);
+        {
+            let mut recent = recent.lock().unwrap_or_else(PoisonError::into_inner);
+            recent.push_back((seq, shot.clone()));
+            if recent.len() > KEPT_FRAMES {
+                recent.pop_front();
+            }
+        }
+        frames.send_replace(Arc::new(Frame { seq, jpeg }));
         previous = Some(shot);
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::SERIAL_COUNTER;
-use wayai_core::{CommandError, KeyCombo, Modifier, Reply};
+use wayai_core::{CommandError, KeyCombo, Modifier, PhysicalKey, Reply};
 
 use super::generated_keymap;
 use super::key_position::KeyPosition;
@@ -44,6 +44,20 @@ pub fn press_combo(state: &mut State, combo: &KeyCombo) -> Result<(), CommandErr
     }
     use_layout(state)?;
     tap_with(state, &held, position.code);
+    Ok(())
+}
+
+/// Presses or releases a physical key as the person's keyboard sends it. The layout is
+/// put back first if a typed text left a generated keymap on the keyboard.
+pub fn physical(state: &mut State, key: PhysicalKey, pressed: bool) -> Result<(), CommandError> {
+    use_layout(state)?;
+    let code = Keycode::new(u32::from(key.evdev()) + 8);
+    let key_state = if pressed {
+        KeyState::Pressed
+    } else {
+        KeyState::Released
+    };
+    send(state, code, key_state);
     Ok(())
 }
 

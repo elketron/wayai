@@ -1,6 +1,12 @@
 //! The recordings list and the player page. The player loads a recording's timeline and plays
 //! its frames back like a video, with the agent's tool calls and the person's annotations
 //! as markers on the timeline and as a clickable event list.
+//!
+//! Like the live page, these pages name no URL from the site root, so they work behind any
+//! path prefix. The list lives at `<prefix>/view/recordings` and the player at
+//! `<prefix>/view/recordings/<name>` (neither has a trailing slash), so from the list
+//! `recordings/<name>` is a recording and `../view` the live page; from the player
+//! `../recordings` is the list, and its script requests below its own path.
 
 use std::fmt::Write;
 
@@ -29,7 +35,7 @@ pub fn list_html(recordings: &[RecordingSummary]) -> String {
         );
         let _ = write!(
             rows,
-            r#"<tr><td><a href="/view/recordings/{name}">{name}</a></td>
+            r#"<tr><td><a href="recordings/{name}">{name}</a></td>
 <td data-unix="{started}"></td><td>{duration}</td><td>{frames}</td><td>{events}</td></tr>"#,
             name = recording.name,
             started = recording.started_unix,
@@ -54,7 +60,7 @@ with <code>start_recording</code>.</td></tr>"#,
   th, td {{ text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); }}
   th {{ color: var(--dim); font-weight: 500; }}
 </style></head>
-<body><header><h1>Recordings</h1><a href="/view">live view</a></header>
+<body><header><h1>Recordings</h1><a href="../view">live view</a></header>
 <main><table><thead><tr><th>Name</th><th>Started</th><th>Length</th><th>Frames</th>
 <th>Events</th></tr></thead><tbody>{rows}</tbody></table></main>
 <script>
@@ -108,7 +114,7 @@ const PLAYER: &str = r#"<!doctype html>
   .event .t { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 4.5em; }
   .event .name { color: #eee; }
   .event.failed .name { color: var(--fail); }
-  .event.annotation .name { color: var(--note); }
+  .event.annotation .name, .event.person_drove .name { color: var(--note); }
   .event .summary { color: var(--dim); overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
   .event pre { white-space: pre-wrap; word-break: break-word; background: #0d0d0d;
@@ -123,7 +129,7 @@ const PLAYER: &str = r#"<!doctype html>
 </style></head>
 <body>
 <header><h1>{NAME}</h1><span id="meta" class="dim">loading…</span>
-  <a href="/view/recordings">all recordings</a></header>
+  <a href="../recordings">all recordings</a></header>
 <div class="layout">
   <section class="player">
     <div class="stage"><img id="frame" alt="recorded screen"></div>
@@ -183,10 +189,12 @@ function lastAt(items, t) {
 
 function title(event) {
   if (event.kind === "annotation") return `Annotation #${event.batch}`;
+  if (event.kind === "person_drove") return "Person drove";
   return event.tool;
 }
 
 function summary(event) {
+  if (event.kind === "person_drove") return "input from the viewer, not replayable";
   if (event.kind === "annotation") {
     const marks = event.marks === 1 ? "1 mark" : `${event.marks} marks`;
     return event.comments.length ? `${marks} · “${event.comments.join("”, “")}”` : marks;
@@ -198,6 +206,7 @@ function summary(event) {
 
 function details(event) {
   const box = element("div");
+  if (event.kind === "person_drove") return box;
   if (event.kind === "annotation") {
     for (const c of event.comments) box.append(element("pre", "", c));
     return box;
@@ -233,7 +242,7 @@ function buildEvents() {
 function buildMarkers() {
   for (const event of events) {
     let kind = "tool";
-    if (event.kind === "annotation") kind = "note";
+    if (event.kind === "annotation" || event.kind === "person_drove") kind = "note";
     else if (!event.ok) kind = "fail";
     else if (event.checkpoint) kind = "shot";
     const marker = element("div", `marker ${kind}`);
@@ -330,3 +339,27 @@ requestAnimationFrame(tick);
 </script>
 </body></html>
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_resolve_from_the_page_without_the_site_root() {
+        let name = RecordingName::new("demo").expect("a plain name");
+        let summary = RecordingSummary {
+            name: "demo".to_owned(),
+            started_unix: 1,
+            duration_ms: Some(1500),
+            frames: 2,
+            events: 3,
+        };
+        for page in [list_html(&[summary]), player_html(&name)] {
+            for pattern in ["\"/", "'/", "`/", "location.host", "://"] {
+                assert!(!page.contains(pattern), "page contains {pattern:?}");
+            }
+        }
+        assert!(list_html(&[]).contains(r#"href="../view""#));
+        assert!(player_html(&name).contains(r#"href="../recordings""#));
+    }
+}
