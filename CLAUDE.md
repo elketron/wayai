@@ -11,7 +11,9 @@ These hold in every mode. Any change that breaks one of them is wrong.
 1. **One visible window at a time.** The agent never reasons about overlap, z-order or focus.
 2. **No input stealing.** The agent's pointer and keyboard exist only inside the compositor.
    They never move a real cursor or type into the host.
-3. **Human input never reaches apps.** (v2) The person's input goes only to the overlay.
+3. **Human input reaches apps only in Drive mode.** (v2) The person's input goes only to the
+   overlay (annotations), unless they turn Drive on in the viewer (off by default, `--no-drive`
+   disables it); then the agent's input is refused until they stop.
 4. **Screenshot coordinates map 1:1 to input coordinates.** The visible app fills the output.
 5. **Agent screenshots never contain viewer chrome.** Annotations only when requested (v2).
 
@@ -121,6 +123,11 @@ test-client/         SCTK Wayland client (shm and dmabuf variants) and an X11 tw
   and input always map 1:1 to that app (a portrait phone app gets a portrait screen). The
   switch happens at launch, before the app's window exists, because apps like the Android
   emulator size themselves to the screen at startup; it reverts if no window appears.
+  `set_resolution` (and the viewer's Fit, with the right to drive) changes a running app's
+  resolution (`RuntimeResolution`: even sides, 320x200..=3840x2160): its toplevels get a
+  configure and its X11 windows a `ConfigureNotify` at the new size, and the output follows
+  through the same switch. A resize from the viewer is announced once on the agent's next tool
+  result (`DriveControl::take_resize_notice`).
 - **Input:** injected directly into a smithay `Seat` owned by the agent, not through the
   virtual-keyboard/pointer protocols. Pointer actions glide to their target in paced
   motion steps (about 10 ms apart), because toolkits merge motion events that arrive
@@ -188,7 +195,7 @@ claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
 `wait_for_change`; from v2: `switch_to`, `annotations`, `reply_annotation`, and `launch` with
 `resolution` or `background`; from v3: `frame_stats`, `wait_until_settled`, `save_golden`,
 `assert_screen`, `list_goldens`, `start_recording`, `stop_recording`, `list_recordings`,
-`replay`, `tap`, `swipe`, `pinch`, `find_text`, `click_text`.
+`replay`, `tap`, `swipe`, `pinch`, `find_text`, `click_text`, `set_resolution`.
 
 v1 is done when an agent can launch a native Wayland app, see it, change something in it
 through clicks and keystrokes, and read the output of a crash.

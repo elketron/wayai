@@ -23,6 +23,7 @@ pub enum AnnotationInput {
         to: [u32; 2],
     },
     Box {
+        text: Option<String>,
         x: u32,
         y: u32,
         width: u32,
@@ -66,11 +67,13 @@ fn convert_one(input: AnnotationInput, frame: Resolution) -> Result<Annotation, 
             to: screen_point(to),
         },
         AnnotationInput::Box {
+            text,
             x,
             y,
             width,
             height,
         } => Annotation::Box {
+            text: text.filter(|note| !note.trim().is_empty()),
             region: region(x, y, width, height)?,
         },
         AnnotationInput::Highlight {
@@ -105,7 +108,7 @@ fn fits(annotation: &Annotation, frame: Resolution) -> bool {
     match annotation {
         Annotation::Pen { points } => points.iter().all(|p| p.is_within(frame)),
         Annotation::Arrow { from, to } => from.is_within(frame) && to.is_within(frame),
-        Annotation::Box { region } | Annotation::Highlight { region } => region.fits_in(frame),
+        Annotation::Box { region, .. } | Annotation::Highlight { region } => region.fits_in(frame),
         Annotation::Comment { at, .. } => at.is_within(frame),
     }
 }

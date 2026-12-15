@@ -10,7 +10,8 @@ and deterministic:
 - **No input stealing.** The agent's pointer and keyboard exist only inside the compositor;
   your real cursor and keyboard are untouched.
 - **A person can watch and help** in a browser: a live view of the session, plus annotations
-  (boxes, arrows, comments) the agent reads and replies to.
+  (boxes, arrows, comments) the agent reads and replies to, or a Drive mode that hands the
+  person the mouse and keyboard (the agent's input waits until they are done).
 
 It runs headless as a normal user process, rendering on the GPU when one is available.
 
@@ -22,13 +23,106 @@ Requires Linux, a Rust toolchain (pinned in `rust-toolchain.toml`), and Xwayland
 cargo run --release -p wayai
 ```
 
-Then point one or more MCP clients at it, e.g. Claude Code:
+On first start wayai writes a random token to `~/.local/share/wayai/token` (in
+`$XDG_DATA_HOME` if set; mode 0600, `--token-file` picks another file) and reuses it afterwards.
+Every request to `/mcp` and `/view` must present it, because whoever can use MCP can run any
+command as you. Point an MCP client at wayai with the token as a bearer header, e.g. Claude
+Code:
 
 ```sh
-claude mcp add --transport http wayai http://127.0.0.1:7878/mcp
-# or attach to a named session that persists across reconnects:
-claude mcp add --transport http wayai-android "http://127.0.0.1:7878/mcp?session=android"
+claude mcp add --transport http \
+  --header "Authorization: Bearer $(cat ~/.local/share/wayai/token)" \
+  wayai http://127.0.0.1:7878/mcp
 ```
+
+To watch the session, open the address this prints in a browser:
+
+```sh
+wayai --print-url    # http://127.0.0.1:7878/view?token=...
+```
+
+(with the same `--listen` and `--token-file` as the running wayai, if it has any). The
+**Drive** button there sends your mouse, wheel and keyboard to the app (touch stays view-only) and pauses the agent's input
+until you click **Stop driving**; the agent is told afterwards that you drove. Browser
+shortcuts such as Ctrl+W cannot be blocked by a page. Recordings mark that a person drove,
+but do not record their input, so a replay cannot repeat it.
+
+**Fit** and **Auto-fit** (next to Drive) make the app fill the space the page gives it,
+rendered at that size rather than stretched. Fit measures the area the screen image has (the
+page minus its toolbar, banner and side panel, not the whole window), multiplies it by the
+display's `devicePixelRatio`, rounds each side down to an even number, keeps it within
+320x200..3840x2160, and asks wayai to give the visible app that resolution. Auto-fit (on by
+default; the page remembers your choice for the tab in `sessionStorage`) does the same once the
+page has its first frame, and again about 300 ms after the area last changed size, but only when
+the result differs from the screen's current size. It does not refit when the agent switches to
+another app or resizes one itself; press Fit for that. The agent's
+next tool result tells it the new size. Resizing needs the same right as driving: with
+`--no-drive`, or on `drive=0` and bare pages, the buttons are not there and wayai refuses the
+request; it does not need Drive to be on, and does not pause the agent. The screen image itself
+always fills the area at its aspect ratio, scaled up as well as down.
+
+The page sends these as JSON text on its WebSocket (`/view/sessions/<id>/ws`), next to the Drive messages:
+`{"t":"resize","width":1920,"height":1080}` in device pixels. wayai rounds odd sides down and
+clamps the size to the bounds above, applies it to the visible app (the one the screen is sized
+for), and ignores it with `--no-drive` or when the app already has that size.
+
+### Access
+
+- **The token.** A request without it gets 401 (the answer names the token file, never the
+  token). Programs send `Authorization: Bearer <token>`; that header alone is enough for
+  everything, the viewer's pages and its WebSocket included. wayai refuses to start if the
+  token file can be read by anyone but its owner (`chmod 600` fixes it). To change the
+  token, delete the file and restart.
+- **Browsers** cannot send that header, so opening any page under `/view` with
+  `?token=<token>` checks the token, sets a cookie (`wayai_token`: `HttpOnly`,
+  `SameSite=Strict`, `Path=/view`) and redirects to the same address without the token,
+  keeping other parameters such as `bare=1`. The cookie holds a random value made when wayai
+  started, not the token, and stops working when wayai exits: open the printed address again
+  after a restart (it can be bookmarked). Without the cookie, `/view` answers with a page
+  that says this. A request that carries the bearer header gets no cookie and no redirect.
+  The cookie is accepted under `/view` only; `/mcp` takes just the bearer header.
+- **Same origin only.** A request with an `Origin` header (every WebSocket a browser opens,
+  and every cross-origin request) is refused with 403 unless the origin is exactly the address
+  the request was sent to: `http://` plus its `Host` header. `Origin: null` is refused.
+  So no page of another site, or of another port on this machine, can read the screen or
+  drive through your browser, token or not. Requests without `Origin` (MCP clients, curl,
+  proxies) are not affected.
+- **`--no-auth`** turns the token off for setups that isolate wayai some other way; anyone
+  who reaches the address can then run commands as you. The same-origin rule stays.
+
+In the viewer, drag a **Box** and type an optional comment. Enter saves the note, Escape
+discards the edit, and clicking **Send to agent** includes the current text. To edit a
+note before sending, choose **Comment** and click inside the box. In **Drive**, the viewer
+uses the local mouse cursor so its position doesn't have to travel through the video feed.
+
+`/view/sessions/<id>?bare=1` shows only the screen, filling the window, with no toolbar, annotation tools,
+Drive button or side panel. Its page only receives frames; it sends nothing to the server. It
+is a display mode for embedding the picture, not an access control.
+
+`/view?drive=0` is the normal page without the Drive button and its banner, for a host that knows
+the person may not drive. It is a display option too, not an access control: whether driving is
+possible is `--no-drive` here, and whatever sits in front of the WebSocket (composer's proxy
+relays a client's Drive messages only for the machine's own user).
+
+An embedding host (an app's webview, an iframe) gets two things from the bare page. The frame
+size: `window.wayaiBare.frame` is `{ width, height }` in pixels (null before the first frame),
+and a `wayai-frame` event on `window` carries the same object whenever it changes. The fit:
+`window.wayaiBare.setFit("contain")` (the default: the whole frame is visible, with bands where
+the shapes differ) or `setFit("fill-height")` (the frame is scaled to the window's height, so a
+wide frame is panned sideways); it also resets zoom and pan. The page zooms and pans on its own
+by touch: pinch zooms around the fingers up to twice the frame's native size, one finger pans,
+a double tap toggles between the fit and the native size centred on the tap, and panning never
+shows empty space beyond a frame edge that is larger than the window. In a desktop browser the
+mouse wheel zooms and a mouse drag pans. All of it stays in the page; nothing is sent. Every URL the viewer pages
+use is relative to the page's own location, so the viewer also works behind a reverse proxy
+under a path prefix (`https://host/some/prefix/view` forwarded to `/view`, with `/view/sessions/<id>/ws` and
+the other `/view/...` requests forwarded the same way); wayai needs no setting for it. The
+proxy authenticates for its users: it adds `Authorization: Bearer <token>` to every request it
+forwards, the WebSocket handshake included, and must not forward the browser's `Origin` header
+(its origin is the proxy's, not wayai's, so wayai would refuse it); who may reach the proxy is
+then the proxy's decision.
+
+For a persistent named session, use `/mcp?session=android` with the same authorization header. Drive and Fit affect only the selected session. For bare embeds use `/view/sessions/android?bare=1`.
 
 Each connecting agent gets its own isolated Wayland compositor (and Xwayland display).
 Watch and switch between live sessions at <http://127.0.0.1:7878/view> (or directly at
@@ -45,12 +139,16 @@ Options:
 
 | Flag | Default | |
 |---|---|---|
-| `--resolution WxH` | `1280x800` | Size of the virtual screen; `launch` can override it per app |
+| `--resolution WxH` | `1280x800` | Size of the virtual screen; `launch` can override it per app, `set_resolution` and the viewer's Fit change it for a running app |
 | `--listen ADDR` | `127.0.0.1:7878` | Address for MCP (`/mcp`) and the viewer (`/view`) |
+| `--token-file PATH` | `~/.local/share/wayai/token` | The token clients must present; created (mode 0600) on first start |
+| `--no-auth` | | Do not ask for the token; requests from pages of another origin are still refused |
+| `--print-url` | | Print the viewer address with the token for these options, and exit |
 | `--renderer auto\|gpu\|software` | `auto` | GLES on a GPU, or Pixman on the CPU |
 | `--render-node PATH` | | Pick a GPU, e.g. `/dev/dri/renderD128` |
 | `--no-xwayland` | | Wayland apps only |
 | `--no-a11y` | | Do not run the private accessibility bus |
+| `--no-drive` | | Do not let a person drive apps from the viewer |
 | `--ocr-lang LANG` | `eng` | Tesseract language for finding text by OCR |
 | `--goldens DIR` | `~/.local/share/wayai/goldens` | Where golden screenshots are kept |
 | `--recordings DIR` | `~/.local/share/wayai/recordings` | Where session recordings are kept |
@@ -63,9 +161,17 @@ Options:
 
 ## MCP tools
 
+Input actions and `launch`, `switch_to`, `restart`, `kill`, `set_resolution` accept
+`screenshot_ms`. For example, `click` with `{"x":100,"y":50,"screenshot_ms":200}` returns
+a full-size PNG 200 ms after the click completes. Use `"screenshot_ms":[0,150,500]` for
+a short time-lapse: 1–5 increasing offsets from completion, each 0–5000 ms. Frames are
+labelled with actual elapsed time. These previews are returned inline; use `screenshot`
+for a replay checkpoint.
+
 | Tool | |
 |---|---|
 | `launch`, `list_apps`, `switch_to`, `kill`, `restart`, `logs` | Start apps and manage the app stack; read an app's stdout/stderr, including after a crash |
+| `set_resolution` | Give a running app (`app`, default the visible one) a new screen size (`resolution: "WxH"`, even sides, 320x200 to 3840x2160); its windows are resized as if launched at it, and the screen follows at once if it is visible. Returns the app |
 | `screenshot` | The screen, optionally scaled or cropped |
 | `click`, `double_click`, `drag`, `scroll`, `move` | Pointer input at screen pixels |
 | `find_text`, `click_text` | Find or click UI by its text ("Save", "File") through the accessibility tree, OCR as fallback |
@@ -86,6 +192,7 @@ crates/
   wayai-compositor/  smithay compositor: rendering, input injection, app stack, Xwayland
   wayai-mcp/         MCP server (streamable HTTP)
   wayai-viewer/      browser viewer, annotation endpoints and recording player
+  wayai-access/      who may use the HTTP listener: the token and the same-origin rule
   wayai-record/      session recording on disk
   wayai/             the binary
 test-client/         Wayland and X11 test clients for the end-to-end tests
@@ -103,6 +210,26 @@ WAYAI_TEST_RENDERER=gpu cargo test  # the same suite on the GPU
 
 The end-to-end tests start a real compositor and real client processes and check screenshot
 pixels and the input the clients received.
+
+## CI and releases
+
+[GitHub Actions](https://github.com/elketron/wayai/actions/workflows/ci.yml) runs formatting,
+Clippy and the workspace tests on pull requests and pushes to `main`. Pushes to `main` and
+manual runs also produce a Linux x86-64 archive, available from the run for 14 days.
+
+To publish a [release](https://github.com/elketron/wayai/releases), set `workspace.package.version`
+in `Cargo.toml`, update `Cargo.lock` with `cargo check --workspace`, and merge both into
+`main`. From the resulting commit, push the matching tag (for example, `git tag v0.1.0`
+then `git push origin v0.1.0`). The workflow repeats the checks, verifies the tag against
+`wayai --version`, and publishes the archive and `SHA256SUMS` with generated release notes.
+
+Download both files into the same directory, then run:
+
+```sh
+sha256sum --check SHA256SUMS
+tar -xzf wayai-linux-x86_64.tar.gz
+./wayai/wayai --version
+```
 
 ## License
 

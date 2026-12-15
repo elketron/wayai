@@ -32,6 +32,11 @@ pub struct SessionRegistry {
 
 impl SessionRegistry {
     #[must_use]
+    pub fn drive_enabled(&self) -> bool {
+        self.config.drive_enabled
+    }
+
+    #[must_use]
     pub fn new(factory: Arc<dyn CompositorFactory>, config: SessionRegistryConfig) -> Arc<Self> {
         Arc::new(Self {
             factory,
@@ -80,6 +85,7 @@ impl SessionRegistry {
             named,
             compositor,
             self.config.recordings_root.clone(),
+            self.config.drive_enabled,
             client,
         ));
         self.maybe_start_recording(&session);
@@ -181,7 +187,9 @@ impl SessionRegistry {
             let mut sessions = self.lock_sessions();
             let ids: Vec<SessionId> = sessions
                 .iter()
-                .filter(|(_, session)| session.idle_for() >= timeout)
+                .filter(|(_, session)| {
+                    !session.drive().is_driven() && session.idle_for() >= timeout
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             ids.into_iter()

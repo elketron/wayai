@@ -4,6 +4,7 @@
 //! `wayai-core` command for the compositor. Never sees smithay types.
 
 mod assertion;
+mod capture_plan;
 mod golden;
 mod golden_error;
 mod golden_store;

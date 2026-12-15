@@ -9,8 +9,11 @@ pub enum Annotation {
     Pen { points: Vec<ScreenPoint> },
     /// An arrow pointing at `to`.
     Arrow { from: ScreenPoint, to: ScreenPoint },
-    /// An outlined rectangle.
-    Box { region: Region },
+    /// An outlined rectangle with an optional note about that region.
+    Box {
+        region: Region,
+        text: Option<String>,
+    },
     /// A translucent fill over a rectangle.
     Highlight { region: Region },
     /// A note pinned to a point.

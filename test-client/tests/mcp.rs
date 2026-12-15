@@ -8,17 +8,14 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::{Value, json};
 use test_client::pattern;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use wayai_core::CommandSink;
 
-type Client = RunningService<RoleClient, ClientConfig>;
+type Client = support::McpClient;
 
 async fn call(client: &Client, tool: &'static str, args: Value) -> CallToolResult {
     let Value::Object(args) = args else {
@@ -76,6 +73,43 @@ async fn poll(client: &Client, tool: &'static str, args: Value, ready: impl Fn(&
     }
 }
 
+/// Every tool the server offers, sorted.
+const EXPECTED_TOOLS: [&str; 33] = [
+    "annotations",
+    "assert_screen",
+    "click",
+    "click_text",
+    "double_click",
+    "drag",
+    "find_text",
+    "frame_stats",
+    "key",
+    "kill",
+    "launch",
+    "list_apps",
+    "list_goldens",
+    "list_recordings",
+    "logs",
+    "move",
+    "pinch",
+    "replay",
+    "reply_annotation",
+    "restart",
+    "save_golden",
+    "screenshot",
+    "scroll",
+    "set_resolution",
+    "start_recording",
+    "stop_recording",
+    "swipe",
+    "switch_to",
+    "tap",
+    "type_text",
+    "wait",
+    "wait_for_change",
+    "wait_until_settled",
+];
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     let compositor = support::compositor(320, 200);
@@ -86,55 +120,21 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     let annotations = Arc::new(wayai_core::AnnotationStore::default());
     let server = tokio::spawn(wayai_mcp::serve(
         support::shared(sink, annotations),
+        support::access(),
         listener,
         shutdown.clone(),
     ));
-    let transport = StreamableHttpClientTransport::from_uri(url);
-    let client = ClientConfig::default().serve(transport).await.unwrap();
+    let client = support::mcp_client(url).await;
 
-    let mut tools: Vec<String> = client
-        .list_all_tools()
-        .await
-        .unwrap()
+    let offered = client.list_all_tools().await.unwrap();
+    let click = offered.iter().find(|t| t.name == "click").unwrap();
+    assert!(click.input_schema["properties"]["screenshot_ms"].is_object());
+    let mut tools: Vec<String> = offered
         .into_iter()
         .map(|tool| tool.name.to_string())
         .collect();
     tools.sort();
-    let expected = [
-        "annotations",
-        "assert_screen",
-        "click",
-        "click_text",
-        "double_click",
-        "drag",
-        "find_text",
-        "frame_stats",
-        "key",
-        "kill",
-        "launch",
-        "list_apps",
-        "list_goldens",
-        "list_recordings",
-        "logs",
-        "move",
-        "pinch",
-        "replay",
-        "reply_annotation",
-        "restart",
-        "save_golden",
-        "screenshot",
-        "scroll",
-        "start_recording",
-        "stop_recording",
-        "swipe",
-        "switch_to",
-        "tap",
-        "type_text",
-        "wait",
-        "wait_for_change",
-        "wait_until_settled",
-    ];
-    assert_eq!(tools, expected);
+    assert_eq!(tools, EXPECTED_TOOLS);
 
     let launched = call(
         &client,
@@ -168,7 +168,34 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     })
     .await;
 
-    let outside = call(&client, "click", json!({"x": 320, "y": 0})).await;
+    let preview = call(&client, "key", json!({"key": "a", "screenshot_ms": 0})).await;
+    assert_eq!(image_of(&preview).0, 320);
+    let start = Instant::now();
+    let series = call(
+        &client,
+        "click",
+        json!({"x": 101, "y": 50, "screenshot_ms": [0, 60]}),
+    )
+    .await;
+    assert!(start.elapsed() >= Duration::from_millis(60));
+    assert!(text_of(&series).starts_with("Clicked left at (101, 50)."));
+    assert_eq!(
+        series.content.iter().filter_map(|b| b.as_image()).count(),
+        2
+    );
+
+    let outside = call(
+        &client,
+        "click",
+        json!({"x": 320, "y": 0, "screenshot_ms": 0}),
+    )
+    .await;
+    assert!(
+        outside
+            .content
+            .iter()
+            .all(|block| block.as_image().is_none())
+    );
     assert_eq!(outside.is_error, Some(true));
     assert!(text_of(&outside).contains("outside the 320x200 output"));
     let bad_key = call(&client, "key", json!({"key": "hyper+a"})).await;
@@ -199,11 +226,11 @@ async fn wait_for_change_sees_an_app_appear_and_times_out_on_a_still_screen() {
     let annotations = Arc::new(wayai_core::AnnotationStore::default());
     let server = tokio::spawn(wayai_mcp::serve(
         support::shared(sink, annotations),
+        support::access(),
         listener,
         shutdown.clone(),
     ));
-    let transport = StreamableHttpClientTransport::from_uri(url);
-    let client = ClientConfig::default().serve(transport).await.unwrap();
+    let client = support::mcp_client(url).await;
 
     let still = call(&client, "wait_for_change", json!({"timeout_ms": 200})).await;
     assert!(

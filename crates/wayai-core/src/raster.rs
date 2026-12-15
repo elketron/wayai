@@ -38,7 +38,7 @@ fn draw_one(canvas: &mut Canvas<'_>, annotation: &Annotation) {
             }
         }
         Annotation::Arrow { from, to } => arrow(canvas, point(*from), point(*to)),
-        Annotation::Box { region } => outline(canvas, *region),
+        Annotation::Box { region, .. } => outline(canvas, *region),
         Annotation::Highlight { region } => highlight(canvas, *region),
         Annotation::Comment { at, .. } => ring(canvas, point(*at)),
     }
@@ -181,7 +181,7 @@ mod tests {
                 rgba: &mut rgba,
                 resolution,
             },
-            &[Annotation::Box { region }],
+            &[Annotation::Box { region, text: None }],
         );
 
         assert_eq!(pixel(&rgba, resolution, 5, 10)[..3], INK);

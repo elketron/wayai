@@ -149,6 +149,16 @@ impl Recorder {
         });
     }
 
+    /// Marks on the timeline that the person drove the app from the viewer, if recording.
+    pub fn log_person_drove(&self) {
+        self.with_session(|session| {
+            let event = TimelineEvent::PersonDrove {
+                t_ms: session.ms_at(Instant::now()),
+            };
+            session.append_event(&event)
+        });
+    }
+
     /// Saves a checkpoint screenshot (PNG) if recording; returns its path in the recording.
     #[must_use]
     pub fn save_checkpoint(&self, png: &[u8]) -> Option<String> {

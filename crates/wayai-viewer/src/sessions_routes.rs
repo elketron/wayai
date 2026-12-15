@@ -27,20 +27,31 @@ pub fn sessions_router(
     ocr_lang: &str,
     loopback_only: bool,
 ) -> Router {
+    let enabled = registry.drive_enabled();
     let state = SessionsViewerState::new(registry, ocr_lang);
-    let page_html = Arc::new(page::sessions_html());
-    let index_html = Arc::clone(&page_html);
-    let session_html = Arc::clone(&page_html);
+    let render = move |axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+        let query = query.as_deref();
+        if page::wants_bare(query) {
+            Html(page::bare().to_owned())
+        } else {
+            Html(page::sessions_html(
+                enabled && !page::wants_drive_hidden(query),
+            ))
+        }
+    };
     let router = Router::new()
         .route(
             "/view",
-            get(move || async move { Html((*index_html).clone()) }),
+            get(
+                move |axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                    Html(page::sessions_html(
+                        enabled && !page::wants_drive_hidden(query.as_deref()),
+                    ))
+                },
+            ),
         )
         .route("/view/sessions", get(list_sessions))
-        .route(
-            "/view/sessions/{id}",
-            get(move || async move { Html((*session_html).clone()) }).delete(close_session),
-        )
+        .route("/view/sessions/{id}", get(render).delete(close_session))
         .route("/view/sessions/{id}/ws", get(stream_session))
         .route(
             "/view/sessions/{id}/annotations",
@@ -126,7 +137,7 @@ async fn stream_session(
     let Some(viewer) = state.viewer_state(&id) else {
         return (StatusCode::NOT_FOUND, "session not found").into_response();
     };
-    upgrade.on_upgrade(move |socket| routes::send_frames(socket, viewer.feed))
+    routes::stream(upgrade, State(viewer)).await
 }
 
 async fn session_statuses(
