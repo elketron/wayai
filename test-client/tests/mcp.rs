@@ -126,10 +126,10 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     ));
     let client = support::mcp_client(url).await;
 
-    let mut tools: Vec<String> = client
-        .list_all_tools()
-        .await
-        .unwrap()
+    let offered = client.list_all_tools().await.unwrap();
+    let click = offered.iter().find(|t| t.name == "click").unwrap();
+    assert!(click.input_schema["properties"]["screenshot_ms"].is_object());
+    let mut tools: Vec<String> = offered
         .into_iter()
         .map(|tool| tool.name.to_string())
         .collect();
@@ -168,7 +168,34 @@ async fn agent_launches_sees_clicks_and_reads_logs_over_mcp() {
     })
     .await;
 
-    let outside = call(&client, "click", json!({"x": 320, "y": 0})).await;
+    let preview = call(&client, "key", json!({"key": "a", "screenshot_ms": 0})).await;
+    assert_eq!(image_of(&preview).0, 320);
+    let start = Instant::now();
+    let series = call(
+        &client,
+        "click",
+        json!({"x": 101, "y": 50, "screenshot_ms": [0, 60]}),
+    )
+    .await;
+    assert!(start.elapsed() >= Duration::from_millis(60));
+    assert!(text_of(&series).starts_with("Clicked left at (101, 50)."));
+    assert_eq!(
+        series.content.iter().filter_map(|b| b.as_image()).count(),
+        2
+    );
+
+    let outside = call(
+        &client,
+        "click",
+        json!({"x": 320, "y": 0, "screenshot_ms": 0}),
+    )
+    .await;
+    assert!(
+        outside
+            .content
+            .iter()
+            .all(|block| block.as_image().is_none())
+    );
     assert_eq!(outside.is_error, Some(true));
     assert!(text_of(&outside).contains("outside the 320x200 output"));
     let bad_key = call(&client, "key", json!({"key": "hyper+a"})).await;

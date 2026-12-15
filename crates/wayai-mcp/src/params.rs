@@ -5,6 +5,26 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::capture_plan::CapturePlan;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Action<T> {
+    #[serde(flatten)]
+    pub params: T,
+    /// Return a screenshot this many ms after success (0–5000), or a time-lapse
+    /// at 1–5 increasing offsets from completion, e.g. [0, 150, 500].
+    #[serde(default)]
+    #[schemars(with = "Option<CaptureOffsets>")]
+    pub screenshot_ms: CapturePlan,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CaptureOffsets {
+    One(u64),
+    Several(Vec<u64>),
+}
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ButtonParam {

@@ -22,16 +22,17 @@ use wayai_record::{RecordError, ToolCallRecord};
 use wayai_sessions::SessionRegistry;
 
 use crate::assertion::{self, Expectation, Verdict};
+use crate::capture_plan::CapturePlan;
 use crate::golden::Golden;
 use crate::golden_store::{self, GoldenStore};
 use crate::image;
 use crate::lookup::{Lookup, SourceChoice};
 use crate::params::{
-    AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams, ClickTextParams,
-    DragParams, FindTextParams, FrameStatsParams, KeyParams, LaunchParams, LogsParams, PinchParams,
-    PointParams, RecordingParams, ReplayParams, ReplyAnnotationParams, SaveGoldenParams,
-    ScreenshotParams, ScrollParams, SetResolutionParams, SourceParam, SwipeParams, TypeTextParams,
-    WaitForChangeParams, WaitParams, WaitUntilSettledParams,
+    Action, AnnotationsParams, AppIdParams, AssertScreenParams, ButtonParam, ClickParams,
+    ClickTextParams, DragParams, FindTextParams, FrameStatsParams, KeyParams, LaunchParams,
+    LogsParams, PinchParams, PointParams, RecordingParams, ReplayParams, ReplyAnnotationParams,
+    SaveGoldenParams, ScreenshotParams, ScrollParams, SetResolutionParams, SourceParam,
+    SwipeParams, TypeTextParams, WaitForChangeParams, WaitParams, WaitUntilSettledParams,
 };
 use crate::replay::{self, ReplayOptions, ReplayReport};
 use crate::session_backing::SessionBacking;
@@ -78,7 +79,9 @@ Coordinates: a pixel in a full-size screenshot is the point to click. All pointe
 output pixels, origin top-left.
 
 Typical loop: launch an app, take a screenshot, act with click/type_text/key, take another \
-screenshot to check the result. Launching another app puts it on top (or behind, with \
+screenshot to check the result. Input and app actions accept screenshot_ms: 200 for a \
+single screenshot after completion, or [0,150,500] for a short time-lapse. \
+Launching another app puts it on top (or behind, with \
 background); switch_to brings an app back to the front. When an effect takes time (an app starting, a page \
 loading), use wait_until_settled (or wait_for_change) before the screenshot instead of \
 guessing a delay. If an app crashes or misbehaves, read its logs. Launching \
@@ -181,30 +184,49 @@ impl WayaiServer {
     }
 
     #[tool(description = "Click at a point, in output pixels.")]
-    async fn click(&self, Parameters(params): Parameters<ClickParams>) -> ToolResult {
+    async fn click(&self, Parameters(action): Parameters<Action<ClickParams>>) -> ToolResult {
+        let params = action.params;
         let at = ScreenPoint::new(params.x, params.y);
         let button = mouse_button(params.button);
         let done = format!("Clicked {} at {at}.", button_name(params.button));
-        self.input(InputAction::Click { at, button }, done).await
+        self.input(
+            InputAction::Click { at, button },
+            done,
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(description = "Double-click at a point, in output pixels.")]
-    async fn double_click(&self, Parameters(params): Parameters<ClickParams>) -> ToolResult {
+    async fn double_click(
+        &self,
+        Parameters(action): Parameters<Action<ClickParams>>,
+    ) -> ToolResult {
+        let params = action.params;
         let at = ScreenPoint::new(params.x, params.y);
         let button = mouse_button(params.button);
         let done = format!("Double-clicked {} at {at}.", button_name(params.button));
-        self.input(InputAction::DoubleClick { at, button }, done)
-            .await
+        self.input(
+            InputAction::DoubleClick { at, button },
+            done,
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(description = "Press a button at one point, move to another in steps, release.")]
-    async fn drag(&self, Parameters(params): Parameters<DragParams>) -> ToolResult {
+    async fn drag(&self, Parameters(action): Parameters<Action<DragParams>>) -> ToolResult {
+        let params = action.params;
         let from = ScreenPoint::new(params.from_x, params.from_y);
         let to = ScreenPoint::new(params.to_x, params.to_y);
         let button = mouse_button(params.button);
         let done = format!("Dragged from {from} to {to}.");
-        self.input(InputAction::Drag { from, to, button }, done)
-            .await
+        self.input(
+            InputAction::Drag { from, to, button },
+            done,
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(
@@ -240,7 +262,11 @@ impl WayaiServer {
                        ones and an open menu's items beat the rest; if several still fit, it \
                        lists them so you can pass index or role."
     )]
-    async fn click_text(&self, Parameters(params): Parameters<ClickTextParams>) -> ToolResult {
+    async fn click_text(
+        &self,
+        Parameters(action): Parameters<Action<ClickTextParams>>,
+    ) -> ToolResult {
+        let params = action.params;
         let lookup = match self
             .lookup(&params.text, params.role.as_deref(), params.source)
             .await
@@ -255,7 +281,12 @@ impl WayaiServer {
         let at = views::center(chosen.element.region);
         let button = mouse_button(params.button);
         let done = format!("Clicked {} at {at}.", views::describe(&chosen.element));
-        self.input(InputAction::Click { at, button }, done).await
+        self.input(
+            InputAction::Click { at, button },
+            done,
+            action.screenshot_ms,
+        )
+        .await
     }
 
     /// Looks `text` up and keeps the matches with `role`, if given.
@@ -295,25 +326,32 @@ impl WayaiServer {
         description = "Tap the touchscreen with one finger. For touch-first apps such as the \
                        Android emulator; desktop apps usually want click."
     )]
-    async fn tap(&self, Parameters(params): Parameters<PointParams>) -> ToolResult {
+    async fn tap(&self, Parameters(action): Parameters<Action<PointParams>>) -> ToolResult {
+        let params = action.params;
         let at = ScreenPoint::new(params.x, params.y);
         let gesture = TouchGesture::tap(at);
-        self.input(InputAction::Touch(gesture), format!("Tapped at {at}."))
-            .await
+        self.input(
+            InputAction::Touch(gesture),
+            format!("Tapped at {at}."),
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(
         description = "Slide one finger across the touchscreen, e.g. to scroll a list, \
                        swipe between pages or open a drawer. Short durations fling."
     )]
-    async fn swipe(&self, Parameters(params): Parameters<SwipeParams>) -> ToolResult {
+    async fn swipe(&self, Parameters(action): Parameters<Action<SwipeParams>>) -> ToolResult {
+        let params = action.params;
         let from = ScreenPoint::new(params.from_x, params.from_y);
         let to = ScreenPoint::new(params.to_x, params.to_y);
         let duration = Duration::from_millis(params.duration_ms.unwrap_or(DEFAULT_SWIPE_MS));
         match TouchGesture::swipe(from, to, duration) {
             Ok(gesture) => {
                 let done = format!("Swiped from {from} to {to} in {} ms.", duration.as_millis());
-                self.input(InputAction::Touch(gesture), done).await
+                self.input(InputAction::Touch(gesture), done, action.screenshot_ms)
+                    .await
             }
             Err(err) => failure(err),
         }
@@ -324,7 +362,8 @@ impl WayaiServer {
                        spreading them (to_distance > from_distance) zooms in, closing them \
                        zooms out."
     )]
-    async fn pinch(&self, Parameters(params): Parameters<PinchParams>) -> ToolResult {
+    async fn pinch(&self, Parameters(action): Parameters<Action<PinchParams>>) -> ToolResult {
+        let params = action.params;
         let center = ScreenPoint::new(params.x, params.y);
         let duration = Duration::from_millis(params.duration_ms.unwrap_or(DEFAULT_PINCH_MS));
         let gesture =
@@ -335,52 +374,78 @@ impl WayaiServer {
                     "Pinched at {center} from {} to {} pixels apart.",
                     params.from_distance, params.to_distance
                 );
-                self.input(InputAction::Touch(gesture), done).await
+                self.input(InputAction::Touch(gesture), done, action.screenshot_ms)
+                    .await
             }
             Err(err) => failure(err),
         }
     }
 
     #[tool(description = "Scroll with the mouse wheel at a point. dy > 0 scrolls down.")]
-    async fn scroll(&self, Parameters(params): Parameters<ScrollParams>) -> ToolResult {
+    async fn scroll(&self, Parameters(action): Parameters<Action<ScrollParams>>) -> ToolResult {
+        let params = action.params;
         let at = ScreenPoint::new(params.x, params.y);
         let (dx, dy) = (params.dx, params.dy);
         let done = format!("Scrolled dx={dx} dy={dy} at {at}.");
-        self.input(InputAction::Scroll { at, dx, dy }, done).await
+        self.input(
+            InputAction::Scroll { at, dx, dy },
+            done,
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(
         name = "move",
         description = "Move the pointer to a point without clicking (hover)."
     )]
-    async fn move_pointer(&self, Parameters(params): Parameters<PointParams>) -> ToolResult {
+    async fn move_pointer(
+        &self,
+        Parameters(action): Parameters<Action<PointParams>>,
+    ) -> ToolResult {
+        let params = action.params;
         let to = ScreenPoint::new(params.x, params.y);
-        self.input(InputAction::Move { to }, format!("Moved to {to}."))
-            .await
+        self.input(
+            InputAction::Move { to },
+            format!("Moved to {to}."),
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(description = "Type text into the visible app, as key presses.")]
-    async fn type_text(&self, Parameters(params): Parameters<TypeTextParams>) -> ToolResult {
+    async fn type_text(
+        &self,
+        Parameters(action): Parameters<Action<TypeTextParams>>,
+    ) -> ToolResult {
+        let params = action.params;
         let done = format!("Typed {} characters.", params.text.chars().count());
-        let action = InputAction::TypeText { text: params.text };
-        self.input(action, done).await
+        self.input(
+            InputAction::TypeText { text: params.text },
+            done,
+            action.screenshot_ms,
+        )
+        .await
     }
 
     #[tool(description = "Press a key or key combo, e.g. \"Return\" or \"ctrl+s\".")]
-    async fn key(&self, Parameters(params): Parameters<KeyParams>) -> ToolResult {
+    async fn key(&self, Parameters(action): Parameters<Action<KeyParams>>) -> ToolResult {
+        let params = action.params;
         let combo: KeyCombo = match params.key.parse() {
             Ok(combo) => combo,
             Err(err) => return failure(err),
         };
         let done = format!("Pressed {combo}.");
-        self.input(InputAction::Key { combo }, done).await
+        self.input(InputAction::Key { combo }, done, action.screenshot_ms)
+            .await
     }
 
     #[tool(
         description = "Start an app. It goes on top of any running apps and is shown as soon as \
                        it opens a window. Returns its id for logs, kill and restart."
     )]
-    async fn launch(&self, Parameters(params): Parameters<LaunchParams>) -> ToolResult {
+    async fn launch(&self, Parameters(action): Parameters<Action<LaunchParams>>) -> ToolResult {
+        let params = action.params;
         let shared = match self.active() {
             Ok(shared) => shared,
             Err(err) => return failure(err),
@@ -402,7 +467,7 @@ impl WayaiServer {
             background: params.background,
         };
         let info = request(shared.sink.as_ref(), |reply| Command::Launch(spec, reply)).await;
-        app_result(info)
+        action.screenshot_ms.finish(&shared, app_result(info)).await
     }
 
     #[tool(
@@ -447,13 +512,14 @@ impl WayaiServer {
         description = "Bring a running app to the front, making it the visible app. Use it for \
                        apps launched in the background or covered by a later launch."
     )]
-    async fn switch_to(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+    async fn switch_to(&self, Parameters(action): Parameters<Action<AppIdParams>>) -> ToolResult {
         let shared = match self.active() {
             Ok(shared) => shared,
             Err(err) => return failure(err),
         };
-        let id = AppId::new(params.id);
-        app_result(request(shared.sink.as_ref(), |reply| Command::SwitchTo(id, reply)).await)
+        let id = AppId::new(action.params.id);
+        let info = request(shared.sink.as_ref(), |reply| Command::SwitchTo(id, reply)).await;
+        action.screenshot_ms.finish(&shared, app_result(info)).await
     }
 
     #[tool(
@@ -465,8 +531,9 @@ impl WayaiServer {
     )]
     async fn set_resolution(
         &self,
-        Parameters(params): Parameters<SetResolutionParams>,
+        Parameters(action): Parameters<Action<SetResolutionParams>>,
     ) -> ToolResult {
+        let params = action.params;
         let shared = match self.active() {
             Ok(shared) => shared,
             Err(err) => return failure(err),
@@ -476,37 +543,40 @@ impl WayaiServer {
             Err(err) => return failure(err),
         };
         let app = params.app.map(AppId::new);
-        app_result(
+        let result = app_result(
             request(shared.sink.as_ref(), |reply| Command::SetResolution {
                 app,
                 resolution,
                 reply,
             })
             .await,
-        )
+        );
+        action.screenshot_ms.finish(&shared, result).await
     }
 
     #[tool(description = "Stop an app and its child processes. Waits until it has exited.")]
-    async fn kill(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+    async fn kill(&self, Parameters(action): Parameters<Action<AppIdParams>>) -> ToolResult {
         let shared = match self.active() {
             Ok(shared) => shared,
             Err(err) => return failure(err),
         };
-        let id = AppId::new(params.id);
-        app_result(request(shared.sink.as_ref(), |reply| Command::Kill(id, reply)).await)
+        let id = AppId::new(action.params.id);
+        let info = request(shared.sink.as_ref(), |reply| Command::Kill(id, reply)).await;
+        action.screenshot_ms.finish(&shared, app_result(info)).await
     }
 
     #[tool(
         description = "Stop an app if it is running and start it again with the same command. \
                        Keeps the same id; logs start fresh."
     )]
-    async fn restart(&self, Parameters(params): Parameters<AppIdParams>) -> ToolResult {
+    async fn restart(&self, Parameters(action): Parameters<Action<AppIdParams>>) -> ToolResult {
         let shared = match self.active() {
             Ok(shared) => shared,
             Err(err) => return failure(err),
         };
-        let id = AppId::new(params.id);
-        app_result(request(shared.sink.as_ref(), |reply| Command::Restart(id, reply)).await)
+        let id = AppId::new(action.params.id);
+        let info = request(shared.sink.as_ref(), |reply| Command::Restart(id, reply)).await;
+        action.screenshot_ms.finish(&shared, app_result(info)).await
     }
 
     #[tool(description = "Wait a fixed time, e.g. for an app to finish starting.")]
@@ -964,7 +1034,11 @@ impl WayaiServer {
     /// Runs a recorded tool call again, for `replay`. `None` for calls a replay skips:
     /// ones that only look (screenshots, lists, logs, stats) or concern annotations,
     /// goldens or recordings.
-    pub(crate) async fn replay_step(&self, tool: &str, args: Value) -> Option<ToolResult> {
+    pub(crate) async fn replay_step(&self, tool: &str, mut args: Value) -> Option<ToolResult> {
+        // Replay checks explicit checkpoints; inline previews are for the caller only.
+        if let Some(fields) = args.as_object_mut() {
+            fields.remove("screenshot_ms");
+        }
         macro_rules! run {
             ($method:ident) => {
                 match serde_json::from_value(args) {
@@ -998,7 +1072,7 @@ impl WayaiServer {
         })
     }
 
-    async fn input(&self, action: InputAction, done: String) -> ToolResult {
+    async fn input(&self, action: InputAction, done: String, capture: CapturePlan) -> ToolResult {
         let shared = match self.active() {
             Ok(shared) => shared,
             Err(err) => return failure(err),
@@ -1007,7 +1081,7 @@ impl WayaiServer {
             return failure(CommandError::PersonHasControls);
         }
         match request(shared.sink.as_ref(), |reply| Command::Input(action, reply)).await {
-            Ok(()) => text(done),
+            Ok(()) => capture.finish(&shared, text(done)).await,
             Err(err) => failure(err),
         }
     }

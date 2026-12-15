@@ -137,7 +137,10 @@ fn status(stored: &StoredBatch) -> BatchStatus {
         .annotations
         .iter()
         .filter_map(|annotation| match annotation {
-            Annotation::Comment { text, .. } => Some(text.clone()),
+            Annotation::Comment { text, .. }
+            | Annotation::Box {
+                text: Some(text), ..
+            } => Some(text.clone()),
             _ => None,
         })
         .collect();

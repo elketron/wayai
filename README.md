@@ -90,6 +90,11 @@ for), and ignores it with `--no-drive` or when the app already has that size.
 - **`--no-auth`** turns the token off for setups that isolate wayai some other way; anyone
   who reaches the address can then run commands as you. The same-origin rule stays.
 
+In the viewer, drag a **Box** and type an optional comment. Enter saves the note, Escape
+discards the edit, and clicking **Send to agent** includes the current text. To edit a
+note before sending, choose **Comment** and click inside the box. In **Drive**, the viewer
+uses the local mouse cursor so its position doesn't have to travel through the video feed.
+
 `/view/sessions/<id>?bare=1` shows only the screen, filling the window, with no toolbar, annotation tools,
 Drive button or side panel. Its page only receives frames; it sends nothing to the server. It
 is a display mode for embedding the picture, not an access control.
@@ -156,6 +161,13 @@ Options:
 
 ## MCP tools
 
+Input actions and `launch`, `switch_to`, `restart`, `kill`, `set_resolution` accept
+`screenshot_ms`. For example, `click` with `{"x":100,"y":50,"screenshot_ms":200}` returns
+a full-size PNG 200 ms after the click completes. Use `"screenshot_ms":[0,150,500]` for
+a short time-lapse: 1–5 increasing offsets from completion, each 0–5000 ms. Frames are
+labelled with actual elapsed time. These previews are returned inline; use `screenshot`
+for a replay checkpoint.
+
 | Tool | |
 |---|---|
 | `launch`, `list_apps`, `switch_to`, `kill`, `restart`, `logs` | Start apps and manage the app stack; read an app's stdout/stderr, including after a crash |
@@ -198,6 +210,26 @@ WAYAI_TEST_RENDERER=gpu cargo test  # the same suite on the GPU
 
 The end-to-end tests start a real compositor and real client processes and check screenshot
 pixels and the input the clients received.
+
+## CI and releases
+
+[GitHub Actions](https://github.com/elketron/wayai/actions/workflows/ci.yml) runs formatting,
+Clippy and the workspace tests on pull requests and pushes to `main`. Pushes to `main` and
+manual runs also produce a Linux x86-64 archive, available from the run for 14 days.
+
+To publish a [release](https://github.com/elketron/wayai/releases), set `workspace.package.version`
+in `Cargo.toml`, update `Cargo.lock` with `cargo check --workspace`, and merge both into
+`main`. From the resulting commit, push the matching tag (for example, `git tag v0.1.0`
+then `git push origin v0.1.0`). The workflow repeats the checks, verifies the tag against
+`wayai --version`, and publishes the archive and `SHA256SUMS` with generated release notes.
+
+Download both files into the same directory, then run:
+
+```sh
+sha256sum --check SHA256SUMS
+tar -xzf wayai-linux-x86_64.tar.gz
+./wayai/wayai --version
+```
 
 ## License
 

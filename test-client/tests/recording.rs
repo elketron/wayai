@@ -123,7 +123,12 @@ async fn record_popup_session(session: &Session, name: &str) {
     let started = call(client, "start_recording", json!({"name": name})).await;
     assert_ne!(started.is_error, Some(true), "{}", text_of(&started));
     let command = env!("CARGO_BIN_EXE_test-client");
-    call(client, "launch", json!({"command": command})).await;
+    call(
+        client,
+        "launch",
+        json!({"command": command, "screenshot_ms": 0}),
+    )
+    .await;
     call(client, "wait_until_settled", json!({})).await;
     call(client, "screenshot", json!({})).await;
     call(

@@ -142,12 +142,18 @@ async fn agent_reads_what_a_person_annotated() {
     let client = support::mcp_client(format!("http://{address}/mcp")).await;
 
     let batch = json!({"frame": 0, "annotations": [
-        {"kind": "box", "x": 20, "y": 20, "width": 60, "height": 40},
+        {"kind": "box", "x": 20, "y": 20, "width": 60, "height": 40, "text": "move this up"},
         {"kind": "comment", "x": 200, "y": 100, "text": "this should be blue"}
     ]});
     let (status, body) = post_batch(address, &batch).await;
     assert!(status.contains("200"), "{status} {body}");
     assert_eq!(body, r#"{"id":1}"#);
+    let status = &statuses(address).await[0];
+    assert_eq!(status["marks"], 2);
+    assert_eq!(
+        status["comments"],
+        json!(["move this up", "this should be blue"])
+    );
 
     // Any tool result now says annotations are waiting.
     let waited = call(&client, "wait", json!({"ms": 1})).await;
@@ -166,6 +172,7 @@ async fn agent_reads_what_a_person_annotated() {
     let read = call(&client, "annotations", json!({})).await;
     let listed = texts(&read);
     assert!(listed.contains(r#""kind": "box""#), "{listed}");
+    assert!(listed.contains(r#""text": "move this up""#), "{listed}");
     assert!(listed.contains("this should be blue"), "{listed}");
     assert!(listed.contains(r#""frame": "320x200""#), "{listed}");
     assert!(

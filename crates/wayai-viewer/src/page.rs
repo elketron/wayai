@@ -143,6 +143,9 @@ const TEMPLATE: &str = r##"<!doctype html>
   #screen { display: block; width: 100%; height: 100%; }
   #overlay { position: absolute; inset: 0; width: 100%; height: 100%;
     touch-action: none; cursor: crosshair; }
+  #boxNote { position: absolute; box-sizing: border-box; width: min(270px, 100%);
+    padding: 6px 9px; font: inherit; background: #17191c; color: white;
+    border: 1px solid #e62828; border-radius: 5px; }
   #textboxes { position: absolute; inset: 0; pointer-events: none; }
   #textboxes[hidden] { display: none; }
   .tb { position: absolute; outline: 1px solid rgba(0, 200, 255, 0.85);
@@ -165,9 +168,9 @@ const TEMPLATE: &str = r##"<!doctype html>
   <div class="tools" role="toolbar" aria-label="Annotation tools">
     <button data-tool="pen" aria-pressed="true">Pen</button>
     <button data-tool="arrow" aria-pressed="false">Arrow</button>
-    <button data-tool="box" aria-pressed="false">Box</button>
+    <button data-tool="box" aria-pressed="false" title="Drag a box, then type an optional comment">Box</button>
     <button data-tool="highlight" aria-pressed="false">Highlight</button>
-    <button data-tool="comment" aria-pressed="false">Comment</button>
+    <button data-tool="comment" aria-pressed="false" title="Pin a comment or edit a box's comment">Comment</button>
     <button data-tool="laser" aria-pressed="false">Laser</button>
   </div>
   <div class="tools">
@@ -205,6 +208,7 @@ const TEMPLATE: &str = r##"<!doctype html>
   <img id="screen" alt="wayai screen">
   <div id="textboxes" aria-hidden="true"></div>
   <canvas id="overlay"></canvas>
+  <input id="boxNote" hidden aria-label="Box comment" placeholder="Optional comment · Enter to save">
 </div></div>
 <aside id="notes" hidden aria-live="polite"><h2>Sent to the agent</h2><div id="batches"></div></aside>
 </main>
@@ -400,13 +404,39 @@ function unfreeze() {
   scheduleFit();
 }
 
+const boxNote = document.getElementById("boxNote");
+function editBox(box) {
+  boxNote.hidden = false;
+  boxNote.value = box.text ?? "";
+  const left = box.x * stage.clientWidth / overlay.width;
+  const bottom = (box.y + box.height) * stage.clientHeight / overlay.height;
+  boxNote.style.left = `${Math.max(0, Math.min(left, stage.clientWidth - boxNote.offsetWidth))}px`;
+  boxNote.style.top = `${Math.max(0, Math.min(bottom + 4, stage.clientHeight - boxNote.offsetHeight))}px`;
+  boxNote.onblur = () => {
+    box.text = boxNote.value.trim() || undefined;
+    boxNote.hidden = true;
+    boxNote.onblur = null;
+    redraw();
+  };
+  boxNote.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") boxNote.value = box.text ?? "";
+    if (event.key === "Enter" || event.key === "Escape") boxNote.blur();
+  };
+  boxNote.focus({ preventScroll: true });
+}
+
 overlay.addEventListener("pointerdown", (event) => {
   if (driving || !screen.naturalWidth) return;
+  boxNote.blur();
   overlay.setPointerCapture(event.pointerId);
   const p = at(event);
   if (tool === "laser") { laser.push({ x: p[0], y: p[1], t: performance.now() }); return; }
   freeze();
   if (tool === "comment") {
+    const box = marks.findLast(m => m.kind === "box" && p[0] >= m.x && p[0] < m.x + m.width &&
+      p[1] >= m.y && p[1] < m.y + m.height);
+    if (box) { event.preventDefault(); editBox(box); return; }
     const text = prompt("Comment for the agent");
     if (text) { marks.push({ kind: "comment", x: p[0], y: p[1], text }); }
     if (!marks.length) unfreeze();
@@ -429,10 +459,20 @@ overlay.addEventListener("pointermove", (event) => {
   redraw();
 });
 
-overlay.addEventListener("pointerup", () => {
+overlay.addEventListener("pointerup", (event) => {
   if (driving || !draft) return;
-  marks.push(finish(draft));
+  if (draft.kind !== "pen") draft.end = at(event);
+  const mark = finish(draft);
+  marks.push(mark);
   draft = null;
+  changed();
+  if (mark.kind === "box") editBox(mark);
+});
+
+overlay.addEventListener("pointercancel", () => {
+  if (!draft) return;
+  draft = null;
+  if (!marks.length) unfreeze();
   changed();
 });
 
@@ -474,6 +514,15 @@ function drawMark(mark, index) {
     ctx.stroke();
   } else if (mark.kind === "box") {
     ctx.strokeRect(mark.x + 0.5, mark.y + 0.5, mark.width - 1, mark.height - 1);
+    if (!mark.text) return;
+    ctx.font = "bold 13px system-ui, sans-serif";
+    const width = Math.min(overlay.width, ctx.measureText(mark.text).width + 10);
+    const x = Math.min(mark.x, overlay.width - width);
+    const y = mark.y >= 22 ? mark.y - 22 : Math.min(mark.y + mark.height + 2, overlay.height - 20);
+    ctx.fillStyle = "rgba(20, 20, 20, 0.85)";
+    ctx.fillRect(x, y, width, 20);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(mark.text, x + 5, y + 15);
   } else if (mark.kind === "highlight") {
     ctx.fillStyle = "rgba(255, 220, 0, 0.35)";
     ctx.fillRect(mark.x, mark.y, mark.width, mark.height);
@@ -519,6 +568,7 @@ clearButton.addEventListener("click", () => { marks = []; unfreeze(); changed();
 
 sendButton.addEventListener("click", async () => {
   if (MULTI && !activeSession) return;
+  boxNote.blur();
   sendButton.disabled = true;
   const body = JSON.stringify({ frame: frozenSeq ?? shownSeq, annotations: marks });
   try {
@@ -607,7 +657,6 @@ const WHEEL_UNIT = { 0: 100, 1: 3, 2: 1 };
 let driving = false;
 const heldKeys = new Set();
 const heldButtons = new Set();
-let pendingMove = null, moveFrame = 0;
 const wheelRest = { x: 0, y: 0 };
 
 function sendDrive(message) {
@@ -649,27 +698,19 @@ function setDrive(on) {
 /** Drive ended without asking the server: the connection is gone. */
 function endDrive() {
   if (!driving) return;
-  heldKeys.clear(); heldButtons.clear(); pendingMove = null;
+  heldKeys.clear(); heldButtons.clear();
   driving = false;
   showDrive();
 }
 
-function flushMove() {
-  if (moveFrame) { cancelAnimationFrame(moveFrame); moveFrame = 0; }
-  if (!pendingMove) return;
-  sendDrive({ t: "move", x: pendingMove[0], y: pendingMove[1] });
-  pendingMove = null;
-}
-
-/** Pointer motion is sent at most once per frame; the latest position wins. */
-function queueMove(p) {
-  pendingMove = p;
-  if (!moveFrame) moveFrame = requestAnimationFrame(() => { moveFrame = 0; flushMove(); });
+// The server coalesces bursts. Don't wait another display frame before sending.
+function sendMove(event) {
+  const [x, y] = at(event);
+  sendDrive({ t: "move", x, y });
 }
 
 /** Releases every key and button held, e.g. when the page loses focus. */
 function releaseAll() {
-  flushMove();
   for (const code of heldKeys) sendDrive({ t: "key", code, down: false });
   for (const button of heldButtons) sendDrive({ t: "button", button, down: false });
   heldKeys.clear(); heldButtons.clear();
@@ -679,29 +720,25 @@ function releaseAll() {
 function driveButtonEvent(event, down) {
   const button = BUTTONS[event.button];
   if (!button) return;
-  flushMove();
+  sendMove(event);
   if (down) heldButtons.add(button); else heldButtons.delete(button);
   sendDrive({ t: "button", button, down });
 }
 
 overlay.addEventListener("pointermove", (event) => {
   if (!driving || event.pointerType === "touch") return;
-  queueMove(at(event));
+  sendMove(event);
 });
 
 overlay.addEventListener("pointerdown", (event) => {
   if (!driving || event.pointerType === "touch" || !screen.naturalWidth) return;
   event.preventDefault();
   overlay.setPointerCapture(event.pointerId);
-  flushMove();
-  pendingMove = at(event);
-  flushMove();
   driveButtonEvent(event, true);
 });
 
 overlay.addEventListener("pointerup", (event) => {
   if (!driving || event.pointerType === "touch") return;
-  pendingMove = at(event);
   driveButtonEvent(event, false);
 });
 
@@ -717,7 +754,6 @@ overlay.addEventListener("wheel", (event) => {
   const dx = Math.trunc(wheelRest.x), dy = Math.trunc(wheelRest.y);
   if (!dx && !dy) return;
   wheelRest.x -= dx; wheelRest.y -= dy;
-  flushMove();
   sendDrive({ t: "wheel", dx, dy });
 }, { passive: false });
 
@@ -727,7 +763,6 @@ function driveKey(event, down) {
   event.stopPropagation();
   if (down && event.repeat) return;  // the app repeats a held key itself
   if (down) heldKeys.add(event.code); else heldKeys.delete(event.code);
-  flushMove();
   sendDrive({ t: "key", code: event.code, down });
 }
 
@@ -846,6 +881,7 @@ function selectSession(id) {
   if (id === activeSession && (id === null ? !emptyState.hidden : socket)) return;
   endDrive();
   closeSocket();
+  boxNote.blur();
   marks = []; draft = null; laser = [];
   shownSeq = 0; frozenSeq = null; latest = null;
   repliesSeen = null; textWanted = null; textNote = null;

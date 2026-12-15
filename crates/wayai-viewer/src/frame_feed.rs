@@ -9,8 +9,8 @@ use crate::frame::Frame;
 
 /// How often the screen is captured while someone is watching.
 const INTERVAL: Duration = Duration::from_millis(100);
-/// How often while a viewer drives: about 30 frames per second.
-const DRIVE_INTERVAL: Duration = Duration::from_millis(33);
+/// Target one capture per display frame during Drive.
+const DRIVE_INTERVAL: Duration = Duration::from_millis(16);
 /// Recent frames kept so annotations can be stored with the frame they were drawn on.
 const KEPT_FRAMES: usize = 32;
 
@@ -82,6 +82,7 @@ async fn capture(
         if wanted != period {
             period = wanted;
             ticker = tokio::time::interval(period);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             ticker.tick().await;
         }
         if frames.is_closed() {
@@ -92,7 +93,14 @@ async fn capture(
             previous = None;
             continue;
         }
-        let Ok(shot) = request(sink.as_ref(), Command::Screenshot).await else {
+        // The driver sees the native browser cursor. A second cursor in the
+        // JPEG would lag behind it and force a re-encode on every motion.
+        let capture = if drive.is_driven() {
+            Command::CleanScreenshot
+        } else {
+            Command::Screenshot
+        };
+        let Ok(shot) = request(sink.as_ref(), capture).await else {
             return;
         };
         if previous.as_ref() == Some(&shot) {

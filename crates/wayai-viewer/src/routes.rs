@@ -185,7 +185,10 @@ pub(crate) async fn annotate_for(
     let comments = annotations
         .iter()
         .filter_map(|annotation| match annotation {
-            Annotation::Comment { text, .. } => Some(text.clone()),
+            Annotation::Comment { text, .. }
+            | Annotation::Box {
+                text: Some(text), ..
+            } => Some(text.clone()),
             _ => None,
         })
         .collect();

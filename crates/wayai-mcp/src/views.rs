@@ -137,6 +137,8 @@ pub enum AnnotationView {
         to: [u32; 2],
     },
     Box {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
         x: u32,
         y: u32,
         width: u32,
@@ -185,9 +187,10 @@ fn annotation_view(annotation: &Annotation) -> AnnotationView {
             from: xy(*from),
             to: xy(*to),
         },
-        Annotation::Box { region } => {
+        Annotation::Box { region, text } => {
             let (x, y, width, height) = rect(*region);
             AnnotationView::Box {
+                text: text.clone(),
                 x,
                 y,
                 width,

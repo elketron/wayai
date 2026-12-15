@@ -138,6 +138,37 @@ fn is_key(event: &ClientEvent, pressed: bool) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "local latency benchmark; run with --ignored --nocapture"]
+async fn drive_motion_latency() {
+    let session = Session::start(true).await;
+    let client = session.client();
+    let mut socket = session.viewer().await;
+    socket.get_ref().get_ref().set_nodelay(true).unwrap();
+    say(&mut socket, json!({"t": "drive", "on": true})).await;
+    say(&mut socket, json!({"t": "move", "x": 10, "y": 50})).await;
+    client.wait_for(|e| matches!(e, ClientEvent::PointerEnter { .. }));
+    let mut samples = Vec::new();
+    for x in 20..220 {
+        tokio::time::sleep(Duration::from_millis(7)).await;
+        let start = Instant::now();
+        say(&mut socket, json!({"t": "move", "x": x, "y": 50})).await;
+        client.wait_for(
+            |e| matches!(e, ClientEvent::PointerMotion { x: px, .. } if (*px - f64::from(x)).abs() < 0.5),
+        );
+        samples.push(start.elapsed());
+    }
+    samples.sort();
+    let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::info!(
+        "loopback WebSocket to app event: p50 {:?}, p95 {:?}, p99 {:?}",
+        samples[99],
+        samples[189],
+        samples[197]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn input_sent_through_the_socket_reaches_the_app() {
     let session = Session::start(true).await;
     let client = session.client();

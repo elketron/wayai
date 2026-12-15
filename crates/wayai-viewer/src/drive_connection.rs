@@ -11,7 +11,7 @@ use crate::held_input::HeldInput;
 use crate::motion_coalescer::MotionCoalescer;
 
 /// How long pointer motion may wait to be merged with newer motion before it is sent.
-pub const MOTION_INTERVAL: Duration = Duration::from_millis(8);
+const MOTION_INTERVAL: Duration = Duration::from_millis(2);
 
 /// What one viewer connection does with the page's drive messages: starts and ends its Drive
 /// mode, and forwards its input to the compositor. Ignores input unless Drive is on, and
@@ -24,8 +24,8 @@ pub struct DriveConnection {
     session: Option<DriveSession>,
     held: HeldInput,
     motion: MotionCoalescer,
-    /// When the pending pointer position must be sent.
-    motion_due: Option<Instant>,
+    /// Send isolated moves immediately; merge only bursts within this window.
+    next_motion: Instant,
     /// The recording the timeline was already told about.
     marked: Option<wayai_core::RecordingName>,
 }
@@ -39,14 +39,14 @@ impl DriveConnection {
             session: None,
             held: HeldInput::default(),
             motion: MotionCoalescer::default(),
-            motion_due: None,
+            next_motion: Instant::now(),
             marked: None,
         }
     }
 
     /// When pending pointer motion must go out, if any.
     pub fn motion_due(&self) -> Option<Instant> {
-        self.motion_due
+        self.motion.has_pending().then_some(self.next_motion)
     }
 
     /// Handles one text message from the page.
@@ -71,7 +71,6 @@ impl DriveConnection {
 
     /// Sends the latest pointer position that was waiting to be merged.
     pub async fn flush_motion(&mut self) {
-        self.motion_due = None;
         if let Some(pending) = self.motion.take_pending() {
             self.send(pending).await;
         }
@@ -140,11 +139,10 @@ impl DriveConnection {
         session.note_input();
         self.mark_recording();
         for ready in self.motion.push(input) {
-            self.motion_due = None;
             self.send(ready).await;
         }
-        if self.motion.has_pending() && self.motion_due.is_none() {
-            self.motion_due = Some(Instant::now() + MOTION_INTERVAL);
+        if self.motion.has_pending() && Instant::now() >= self.next_motion {
+            self.flush_motion().await;
         }
     }
 
@@ -156,6 +154,9 @@ impl DriveConnection {
     }
 
     async fn send(&mut self, input: PersonInput) {
+        if matches!(input, PersonInput::Move { .. }) {
+            self.next_motion = Instant::now() + MOTION_INTERVAL;
+        }
         if self.held.admit(input) {
             self.deliver(input).await;
         }
