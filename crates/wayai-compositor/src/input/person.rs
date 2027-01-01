@@ -8,6 +8,9 @@ use crate::state::State;
 
 /// Applies one event from the person on the shared pointer and keyboard.
 pub fn apply(state: &mut State, input: PersonInput) -> Result<(), CommandError> {
+    if !super::queue::driven(state) {
+        return Err(CommandError::DriveInactive);
+    }
     match input {
         PersonInput::Move { to } => pointer::jump(state, to),
         PersonInput::Button { button, pressed } => {

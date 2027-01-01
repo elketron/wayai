@@ -37,11 +37,7 @@ impl XwmHandler for State {
             return;
         }
         // The X-Resource pid is the real client; _NET_WM_PID is only what the app claims.
-        let pid = self
-            .x11_clients
-            .as_mut()
-            .and_then(|clients| clients.pid_of(surface.window_id()))
-            .or_else(|| surface.pid());
+        let pid = client_pid(self, &surface);
         let app = pid.and_then(|pid| apps::owner_of_pid(&self.apps, pid));
         let window_type = surface.window_type();
         tracing::debug!(
@@ -65,7 +61,7 @@ impl XwmHandler for State {
         }
         if is_overlay_window(&surface) {
             let _ = surface.configure(None);
-            self.windows.add_overlay(Window::new_x11_window(surface));
+            self.windows.add_overlay(surface, app);
             self.show_visible();
             return;
         }
@@ -80,7 +76,8 @@ impl XwmHandler for State {
 
     /// Menus, tooltips and the like: shown above the visible window where they ask to be.
     fn mapped_override_redirect_window(&mut self, _: XwmId, surface: X11Surface) {
-        self.windows.add_overlay(Window::new_x11_window(surface));
+        let app = client_pid(self, &surface).and_then(|pid| apps::owner_of_pid(&self.apps, pid));
+        self.windows.add_overlay(surface, app);
         self.show_visible();
     }
 
@@ -197,6 +194,14 @@ impl XwmHandler for State {
             }
         }
     }
+}
+
+fn client_pid(state: &mut State, surface: &X11Surface) -> Option<u32> {
+    state
+        .x11_clients
+        .as_mut()
+        .and_then(|clients| clients.pid_of(surface.window_id()))
+        .or_else(|| surface.pid())
 }
 
 /// Floating toolboxes, side panels and notifications (such as the Android emulator's side

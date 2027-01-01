@@ -1,12 +1,23 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{
-    AppId, AppInfo, AppLogs, CommandError, FrameStats, InputAction, LaunchSpec, PersonInput,
-    RuntimeResolution, Screenshot,
+    AppId, AppInfo, AppLogs, CommandError, DriveControl, DriveSession, FrameStats, InputAction,
+    LaunchSpec, PersonInput, RuntimeResolution, Screenshot,
 };
 
 /// Where the compositor sends the result of a [`Command`].
 pub type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
+
+/// One compositor snapshot. Both views share their pixels when the cursor is hidden.
+#[derive(Clone, Debug)]
+pub struct ScreenFrame {
+    pub app: Option<AppId>,
+    pub sequence: u64,
+    pub captured_at: std::time::Instant,
+    pub clean: Screenshot,
+    pub image: Screenshot,
+}
 
 /// A request from the MCP side to the compositor. Each variant carries its own reply channel.
 #[derive(Debug)]
@@ -16,8 +27,15 @@ pub enum Command {
     /// Like `Screenshot`, without the agent cursor: for comparing screens, where the
     /// pointer position must not matter.
     CleanScreenshot(Reply<Screenshot>),
+    /// Capture pixels, cursor and ownership together on the compositor thread.
+    Snapshot {
+        cursor: bool,
+        reply: Reply<ScreenFrame>,
+    },
     /// Inject pointer or keyboard input as the agent. Never touches the host's real devices.
     Input(InputAction, Reply<()>),
+    /// Cancel agent gestures and grant the viewer the seat in one compositor turn.
+    BeginDrive(Arc<DriveControl>, Reply<Option<DriveSession>>),
     /// Inject one device event from the person driving in the viewer, on the same pointer
     /// and keyboard as the agent's input.
     PersonInput(PersonInput, Reply<()>),
@@ -46,6 +64,15 @@ pub enum Command {
         app: Option<AppId>,
         resolution: RuntimeResolution,
         reply: Reply<AppInfo>,
+    },
+    /// Apply a viewer resize only if the expected app still owns the screen
+    /// and the viewer is still allowed to resize it.
+    Fit {
+        app: AppId,
+        resolution: RuntimeResolution,
+        control: Arc<DriveControl>,
+        driving: bool,
+        reply: Reply<Option<AppInfo>>,
     },
     /// How an app has been drawing: the given one, or the visible one if `None`.
     FrameStats(Option<AppId>, Reply<FrameStats>),

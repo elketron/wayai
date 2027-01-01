@@ -231,6 +231,175 @@ async fn a_recorded_session_can_be_watched_and_replays_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn animated_screenshot_matches_its_exact_checkpoint() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    let session = session().await;
+    let agent = &session.client;
+    let launched = call(
+        agent,
+        "launch",
+        json!({
+            "command": env!("CARGO_BIN_EXE_test-client"), "args":["--animate", "1000"]
+        }),
+    )
+    .await;
+    assert_ne!(launched.is_error, Some(true));
+    call(agent, "wait_for_change", json!({"timeout_ms":500})).await;
+    call(agent, "start_recording", json!({"name":"animated"})).await;
+    for index in 1..=3 {
+        let response = call(agent, "screenshot", json!({})).await;
+        let image = response.content[0].as_image().unwrap();
+        let expected = STANDARD.decode(&image.data).unwrap();
+        let png = session
+            .recorder
+            .root()
+            .join(format!("animated/checkpoints/{index:04}.png"));
+        assert!(
+            std::fs::read(png).unwrap() == expected,
+            "frame {index} changed"
+        );
+    }
+    session.recorder.stop().unwrap();
+    session.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_recordings_are_rejected_before_killing_running_apps() {
+    let session = session().await;
+    let agent = &session.client;
+    call(agent, "start_recording", json!({"name":"damaged"})).await;
+    call(agent, "screenshot", json!({})).await;
+    session.recorder.stop().unwrap();
+    let events = session.recorder.root().join("damaged/events.jsonl");
+    let app = support::launch(session.compositor.handle(), support::test_client_spec()).unwrap();
+
+    for content in [Some("{\"kind\":\"tool_call\"\n"), Some(""), None] {
+        if let Some(line) = content {
+            std::fs::write(&events, line).unwrap();
+        } else {
+            std::fs::remove_file(&events).unwrap();
+        }
+        let result = call(
+            agent,
+            "replay",
+            json!({"name":"damaged","kill_running":true}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true), "{}", text_of(&result));
+        assert!(
+            text_of(&result).contains("events.jsonl"),
+            "{}",
+            text_of(&result)
+        );
+        let apps = wayai_core::request(session.compositor.handle(), wayai_core::Command::ListApps)
+            .await
+            .unwrap();
+        assert!(apps.iter().any(|a| a.id == app.id));
+    }
+    session.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_never_targets_an_unrelated_app_with_the_same_id() {
+    let session = session().await;
+    let agent = &session.client;
+    let name = json!({"name":"app-ids"});
+    call(agent, "start_recording", name.clone()).await;
+    // App 1 predated the recording. The replay's first launch gets its number.
+    let launch = json!({"command":env!("CARGO_BIN_EXE_test-client")});
+    let long_result = format!("{{\"id\":2,\"command\":\"{}\"}}", "x".repeat(2200));
+    for (tool, args, result) in [
+        ("launch", launch, long_result.as_str()),
+        (
+            "set_resolution",
+            json!({"app":2,"resolution":"640x480"}),
+            "ok",
+        ),
+        (
+            "set_resolution",
+            json!({"resolution":"800x600"}),
+            r#"{"id":1}"#,
+        ),
+        ("kill", json!({"id":1}), "ok"),
+    ] {
+        session
+            .recorder
+            .begin_call(tool, args)
+            .unwrap()
+            .finish(true, result, None);
+    }
+    session.recorder.stop().unwrap();
+
+    let replayed = call(agent, "replay", name).await;
+    assert_eq!(replayed.is_error, Some(true));
+    let report = text_of(&replayed);
+    assert_eq!(
+        report
+            .matches("no replayed launch for recorded app 1")
+            .count(),
+        2,
+        "{report}"
+    );
+    let apps = support::list_apps(session.compositor.handle());
+    assert_eq!(apps.len(), 1, "{report}");
+    assert_eq!(apps[0].resolution.to_string(), "640x480", "{report}");
+    session.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_reports_a_successful_screenshot_without_its_checkpoint() {
+    let session = session().await;
+    let agent = &session.client;
+    let name = json!({"name":"missing"});
+    call(agent, "start_recording", name.clone()).await;
+    session
+        .recorder
+        .begin_call("screenshot", json!({}))
+        .unwrap()
+        .finish(true, "screen", None);
+    session.recorder.stop().unwrap();
+    let replayed = call(agent, "replay", name).await;
+    assert_eq!(replayed.is_error, Some(true));
+    assert!(text_of(&replayed).contains("no checkpoint"));
+    session.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_fails_a_recorded_failed_assertion_and_skips_rejected_input() {
+    let session = session().await;
+    let agent = &session.client;
+    let golden = json!({"name":"empty.dark"});
+    call(agent, "save_golden", golden.clone()).await;
+    call(agent, "start_recording", json!({"name":"failed"})).await;
+    call(
+        agent,
+        "launch",
+        json!({"command": env!("CARGO_BIN_EXE_test-client")}),
+    )
+    .await;
+    call(agent, "wait_until_settled", json!({})).await;
+    let bad = call(agent, "assert_screen", golden).await;
+    assert_eq!(bad.is_error, Some(true));
+    let rejected = call(agent, "click", json!({"x": 321,"y":1})).await;
+    assert_eq!(rejected.is_error, Some(true));
+    session.recorder.stop().unwrap();
+    let replayed = call(
+        agent,
+        "replay",
+        json!({"name":"failed","kill_running":true}),
+    )
+    .await;
+    assert_eq!(replayed.is_error, Some(true));
+    let report = text_of(&replayed);
+    assert!(
+        report.contains("1 checks, 1 failed, 1 recorded calls skipped"),
+        "{report}"
+    );
+    session.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_replay_catches_a_changed_screen() {
     let session = session().await;
     record_popup_session(&session, "regression").await;

@@ -1,6 +1,6 @@
 //! Browser viewer: a page at `/view` that shows the wayai screen live, streamed over a
-//! WebSocket at `/view/ws`. It shows exactly what agent screenshots show, agent cursor
-//! included. A person can draw annotations over it and send them to the agent with
+//! WebSocket at `/view/ws`. It shows the agent cursor except during Drive, when the
+//! browser supplies the cursor. A person can draw annotations and send them to the agent with
 //! `POST /view/annotations`; they end up in a shared [`wayai_core::AnnotationStore`].
 //! `GET /view/annotations` lists what was sent, with the agent's replies, for the page's
 //! side panel.
@@ -15,8 +15,8 @@
 //!
 //! With the same right as driving (not with `--no-drive`), though without Drive mode, the page
 //! can ask for the visible app's resolution to fit the space it gives the screen (Fit and
-//! Auto-fit, a `resize` message): the app is resized like `set_resolution` does, it is not
-//! input and pauses nothing, and the agent's next tool result gives the new size once.
+//! Auto-fit, a `resize` message). Like `set_resolution`, a resize interrupts gestures
+//! in the old coordinate system. The agent's next tool result gives the new size once.
 //! Whatever the size, the page scales the picture to fill its stage at its aspect ratio.
 //!
 //! No page names a URL from the site root, so the viewer works behind a reverse proxy under

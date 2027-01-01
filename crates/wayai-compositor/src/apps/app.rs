@@ -4,7 +4,7 @@ use std::time::Instant;
 use smithay::reexports::calloop::RegistrationToken;
 use wayai_core::{AppId, AppLogs, AppStatus, LaunchSpec, Resolution};
 
-use super::exit_waiter::ExitWaiter;
+use super::exit_waiter::{ExitWaiter, StopState};
 use super::log_buffer::LogBuffer;
 use crate::frame_log::FrameLog;
 
@@ -28,6 +28,7 @@ pub struct App {
     stdout: LogBuffer,
     stderr: LogBuffer,
     waiters: Vec<ExitWaiter>,
+    pub(super) stop: StopState,
     /// The frames this run committed.
     frames: FrameLog,
 }
@@ -54,6 +55,7 @@ impl App {
             stdout: LogBuffer::default(),
             stderr: LogBuffer::default(),
             waiters: Vec::new(),
+            stop: StopState::Running,
             frames: FrameLog::new(Instant::now()),
         }
     }
@@ -159,6 +161,7 @@ impl App {
         self.run += 1;
         self.pid = pid;
         self.status = AppStatus::Running;
+        self.stop = StopState::Running;
         self.stdout = LogBuffer::default();
         self.stderr = LogBuffer::default();
     }

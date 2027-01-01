@@ -60,6 +60,27 @@ fn portrait_app_gets_a_portrait_screen_with_exact_input() {
 }
 
 #[test]
+fn restarting_a_background_app_preserves_the_visible_output() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let desktop = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, desktop.id, |a| a.visible);
+    let mut spec = with_resolution(support::test_client_spec(), portrait());
+    spec.background = true;
+    let phone = support::launch(handle, spec).unwrap();
+    support::wait_for_app(handle, phone.id, |a| a.size.is_some());
+    support::restart(handle, phone.id).unwrap();
+    support::app_events_until(handle, phone.id, |e| matches!(e, ClientEvent::Drew { .. }));
+    assert_eq!(support::screenshot(handle).resolution(), desktop.resolution);
+    let quiet = request_blocking(handle, |reply| Command::QuietFor {
+        min_pixels: 1,
+        reply,
+    })
+    .unwrap();
+    assert!(!quiet.is_zero());
+}
+
+#[test]
 fn output_follows_the_visible_app() {
     let compositor = support::compositor(320, 200);
     let handle = compositor.handle();
@@ -149,6 +170,67 @@ fn click_lands(handle: &CompositorHandle, app: AppId, x: u32, y: u32) {
             if (*px - f64::from(x)).abs() < 0.5 && (*py - f64::from(y)).abs() < 0.5)
     });
     assert!(!events.is_empty());
+}
+
+#[test]
+fn viewer_fit_rechecks_screen_ownership_and_permission_at_dispatch() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let first = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, first.id, |a| a.visible);
+    let control = std::sync::Arc::new(wayai_core::DriveControl::new(true));
+    let fit = |app| {
+        request_blocking(handle, |reply| Command::Fit {
+            app,
+            resolution: RuntimeResolution::new(640, 480).unwrap(),
+            control: control.clone(),
+            driving: false,
+            reply,
+        })
+        .unwrap()
+    };
+    let second = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, second.id, |a| a.visible);
+    assert!(fit(first.id).is_none());
+    control.lock_size(true, false);
+    assert!(fit(second.id).is_none());
+    control.lock_size(false, false);
+    let driver = request_blocking(handle, |reply| Command::BeginDrive(control.clone(), reply))
+        .unwrap()
+        .unwrap();
+    assert!(fit(second.id).is_none());
+    drop(driver);
+    assert_eq!(fit(second.id).unwrap().id, second.id);
+    assert!(fit(second.id).is_none(), "unchanged");
+    assert_eq!(
+        support::switch_to(handle, first.id).unwrap().resolution,
+        first.resolution
+    );
+}
+
+#[test]
+fn resizing_cancels_input_in_the_old_coordinate_system() {
+    use wayai_core::TouchGesture;
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let app = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, app.id, |a| a.visible);
+    let swipe = TouchGesture::swipe(
+        ScreenPoint::new(10, 10),
+        ScreenPoint::new(300, 180),
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        let moving = scope.spawn(|| support::input(handle, InputAction::Touch(swipe)));
+        support::app_events_until(handle, app.id, |e| {
+            matches!(e, ClientEvent::TouchDown { .. })
+        });
+        resize(handle, Some(app.id), 640, 400).unwrap();
+        assert_eq!(moving.join().unwrap(), Err(CommandError::ScreenChanged));
+    });
+    wait_for_pattern(handle, 640, 400);
+    click_lands(handle, app.id, 600, 380);
 }
 
 #[test]

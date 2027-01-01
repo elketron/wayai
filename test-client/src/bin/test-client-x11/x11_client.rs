@@ -215,6 +215,7 @@ impl X11Client {
     fn open_secondary(&mut self, kind: &str) -> Result<()> {
         let type_atom_name = match kind {
             "utility" => b"_NET_WM_WINDOW_TYPE_UTILITY".as_slice(),
+            "menu" => b"_NET_WM_WINDOW_TYPE_POPUP_MENU".as_slice(),
             "dialog" => b"_NET_WM_WINDOW_TYPE_DIALOG".as_slice(),
             other => anyhow::bail!("unknown --x11-secondary kind {other:?}"),
         };
@@ -231,6 +232,7 @@ impl X11Client {
         let sec = self.connection.generate_id()?;
         let aux = CreateWindowAux::new()
             .background_pixel(self.white_pixel)
+            .override_redirect(u32::from(kind == "menu"))
             .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY);
         self.connection.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,

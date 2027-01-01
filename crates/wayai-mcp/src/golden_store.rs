@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wayai_core::{GoldenName, Region, Resolution, ScreenPoint};
@@ -7,6 +8,10 @@ use wayai_core::{GoldenName, Region, Resolution, ScreenPoint};
 use crate::golden::{Golden, GoldenMeta, RegionMeta};
 use crate::golden_error::GoldenError;
 use crate::image;
+
+// Keep PNG/metadata pairs consistent across concurrent sessions in this process.
+// PNG encoding and decoding stay outside this short filesystem critical section.
+static GOLDEN_IO: Mutex<()> = Mutex::new(());
 
 /// Golden screenshots in a directory, as `<name>.png` plus `<name>.json`. They outlive the
 /// session, so later runs (and replays) can assert against them.
@@ -36,7 +41,6 @@ impl GoldenStore {
         };
         fs::create_dir_all(&self.dir).map_err(io)?;
         let (png_path, meta_path) = self.paths(&golden.name);
-        let replaced = png_path.exists();
         let png = image::encode_png(&golden.image).map_err(|err| GoldenError::Corrupt {
             name: golden.name.clone(),
             reason: err.to_string(),
@@ -46,6 +50,8 @@ impl GoldenStore {
                 name: golden.name.clone(),
                 reason: err.to_string(),
             })?;
+        let _guard = GOLDEN_IO.lock().unwrap_or_else(PoisonError::into_inner);
+        let replaced = png_path.exists();
         write_atomically(&png_path, &png).map_err(io)?;
         write_atomically(&meta_path, &meta).map_err(io)?;
         Ok(replaced)
@@ -57,6 +63,7 @@ impl GoldenStore {
     /// There is no such golden, or its files are unreadable.
     pub fn load(&self, name: &GoldenName) -> Result<Golden, GoldenError> {
         let (png_path, meta_path) = self.paths(name);
+        let guard = GOLDEN_IO.lock().unwrap_or_else(PoisonError::into_inner);
         if !png_path.exists() {
             return Err(GoldenError::NotFound {
                 name: name.clone(),
@@ -69,6 +76,7 @@ impl GoldenStore {
         };
         let png = fs::read(&png_path).map_err(|err| corrupt(err.to_string()))?;
         let meta = fs::read(&meta_path).map_err(|err| corrupt(err.to_string()))?;
+        drop(guard);
         let meta: GoldenMeta =
             serde_json::from_slice(&meta).map_err(|err| corrupt(err.to_string()))?;
         let image = image::decode_png(&png).map_err(corrupt)?;
@@ -114,8 +122,10 @@ impl GoldenStore {
     }
 
     fn paths(&self, name: &GoldenName) -> (PathBuf, PathBuf) {
-        let base = self.dir.join(name.as_str());
-        (base.with_extension("png"), base.with_extension("json"))
+        (
+            self.dir.join(format!("{name}.png")),
+            self.dir.join(format!("{name}.json")),
+        )
     }
 }
 
@@ -140,9 +150,9 @@ fn region_of(meta: RegionMeta) -> Result<Region, String> {
     Ok(Region::new(ScreenPoint::new(meta.x, meta.y), size))
 }
 
-/// Writes through a temporary file, so a crash never leaves half a golden.
+/// Publish each complete file with a rename.
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension("tmp");
+    let temporary = path.with_added_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temporary, bytes)?;
     fs::rename(&temporary, path)
 }
@@ -174,6 +184,22 @@ mod tests {
             region: Some(Region::new(ScreenPoint::new(3, 4), size)),
             saved_at: UNIX_EPOCH + Duration::from_secs(1_000),
         }
+    }
+
+    #[test]
+    fn dotted_names_are_independent() {
+        let dir = temp_dir("dotted");
+        let store = GoldenStore::new(&dir);
+        assert!(!store.save(&golden("home.dark")).unwrap());
+        assert!(!store.save(&golden("home.light")).unwrap());
+        let names = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|g| g.name.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["home.dark", "home.light"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

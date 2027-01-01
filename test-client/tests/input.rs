@@ -21,6 +21,73 @@ fn is_button(event: &ClientEvent, pressed: bool) -> bool {
 }
 
 #[test]
+fn overlapping_clicks_keep_both_targets() {
+    let (compositor, client) = ready_client();
+    let handle = compositor.handle();
+    let click = |x, y| {
+        support::input(
+            handle,
+            InputAction::Click {
+                at: ScreenPoint::new(x, y),
+                button: MouseButton::Left,
+            },
+        )
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| click(100, 50));
+        client.wait_for(|e| matches!(e, ClientEvent::PointerMotion { .. }));
+        click(280, 150).unwrap();
+        first.join().unwrap().unwrap();
+    });
+    for (x, y) in [(100.0, 50.0), (280.0, 150.0)] {
+        assert_eq!(
+            client.wait_for(|e| is_button(e, true)),
+            ClientEvent::Button {
+                code: BTN_LEFT,
+                pressed: true,
+                x,
+                y
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn drive_releases_an_active_drag_and_cancels_the_queued_click() {
+    use std::sync::Arc;
+    use wayai_core::{Command, DriveControl, PersonInput, request, request_blocking};
+    let (compositor, client) = ready_client();
+    let handle = compositor.handle();
+    let from = ScreenPoint::new(10, 10);
+    let to = ScreenPoint::new(280, 150);
+    let button = MouseButton::Left;
+    let inject = || {
+        request_blocking(handle, |reply| {
+            Command::PersonInput(PersonInput::Move { to }, reply)
+        })
+    };
+    assert_eq!(inject(), Err(CommandError::DriveInactive));
+    let drag = InputAction::Drag { from, to, button };
+    let click = InputAction::Click { at: to, button };
+    let mut active = std::pin::pin!(request(handle, |r| Command::Input(drag, r)));
+    let mut queued = std::pin::pin!(request(handle, |r| Command::Input(click, r)));
+    assert!(futures_util::poll!(&mut active).is_pending());
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    client.wait_for(|e| is_button(e, true));
+    let control = Arc::new(DriveControl::new(true));
+    let driver = request(handle, |r| Command::BeginDrive(control, r))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.await, Err(CommandError::InputInterrupted));
+    assert_eq!(queued.await, Err(CommandError::InputInterrupted));
+    client.wait_for(|e| is_button(e, false));
+    inject().unwrap();
+    drop(driver);
+    assert_eq!(inject(), Err(CommandError::DriveInactive));
+}
+
+#[test]
 fn click_lands_on_the_exact_pixel() {
     let (compositor, client) = ready_client();
 

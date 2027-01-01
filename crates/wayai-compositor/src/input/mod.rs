@@ -7,13 +7,16 @@ mod key_position;
 mod keyboard;
 mod person;
 mod pointer;
+mod queue;
 mod surface_at;
 mod touch;
 
 pub use key_lookup::KeyLookup;
 pub use person::apply as apply_person;
+pub use queue::{InputQueue, begin_drive, cancel, enqueue};
+use queue::{complete, later};
 use smithay::input::keyboard::XkbConfig;
-use wayai_core::{InputAction, Reply};
+use wayai_core::InputAction;
 
 use crate::state::State;
 
@@ -25,14 +28,15 @@ pub fn xkb_config() -> XkbConfig<'static> {
     }
 }
 
-/// Applies `action` and answers `reply` once it is done. Pointer actions and some typed
-/// text play out over several event loop turns, so the reply may come after this returns.
-pub fn apply(state: &mut State, action: InputAction, reply: Reply<()>) {
+/// The queue retains the reply across timer callbacks until `complete`.
+fn apply(state: &mut State, action: InputAction) {
     match action {
-        InputAction::TypeText { text } => keyboard::type_text(state, &text, reply),
-        // The requester may have given up waiting.
-        InputAction::Key { combo } => drop(reply.send(keyboard::press_combo(state, &combo))),
-        InputAction::Touch(gesture) => touch::perform(state, &gesture, reply),
-        pointer_action => pointer::perform(state, &pointer_action, reply),
+        InputAction::TypeText { text } => keyboard::type_text(state, &text),
+        InputAction::Key { combo } => {
+            let result = keyboard::press_combo(state, &combo);
+            complete(state, result);
+        }
+        InputAction::Touch(gesture) => touch::perform(state, &gesture),
+        pointer_action => pointer::perform(state, &pointer_action),
     }
 }

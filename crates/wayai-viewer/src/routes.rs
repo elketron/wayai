@@ -9,12 +9,15 @@ use axum::{Json, Router, middleware};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use wayai_core::{Annotation, AnnotationStore, Command, CommandSink, DriveControl, request};
+use wayai_core::{
+    Annotation, AnnotationStore, Command, CommandSink, DriveControl, RuntimeResolution, request,
+};
 use wayai_record::Recorder;
 
 use crate::annotation_input::{self, BatchInput};
 use crate::annotation_status::{self, BatchStatusView};
 use crate::drive_connection::DriveConnection;
+use crate::drive_message::DriveMessage;
 use crate::frame_feed::FrameFeed;
 use crate::viewer_state::ViewerState;
 use crate::{host_guard, page, recording_routes, text_routes};
@@ -95,7 +98,9 @@ pub(crate) async fn stream(
 /// Whatever the person still holds is released when the connection ends.
 async fn serve_socket(socket: WebSocket, state: ViewerState) {
     let (sender, mut receiver) = socket.split();
-    let frames = send_frames(sender, state.feed);
+    let (respond, responses) = tokio::sync::mpsc::channel(8);
+    let frames = send_frames(sender, state.feed.clone(), responses);
+    let mut pinned = None;
     tokio::pin!(frames);
     let mut drive = DriveConnection::new(state.drive, state.sink, state.recorder);
     loop {
@@ -111,7 +116,15 @@ async fn serve_socket(socket: WebSocket, state: ViewerState) {
         };
         match next {
             Err(_elapsed) => drive.flush_motion().await,
-            Ok(Some(Ok(Message::Text(text)))) => drive.handle(text.as_str()).await,
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let Ok(message) = DriveMessage::parse(text.as_str()) else {
+                    continue;
+                };
+                let response = handle_message(&mut drive, &state.feed, &mut pinned, message).await;
+                if response.is_some_and(|r| respond.try_send(r).is_err()) {
+                    break;
+                }
+            }
             Ok(Some(Ok(_other))) => {}
             Ok(Some(Err(_)) | None) => break,
         }
@@ -119,9 +132,48 @@ async fn serve_socket(socket: WebSocket, state: ViewerState) {
     drive.finish().await;
 }
 
-/// Sends the current frame, then every new one, until the viewer goes away. Each message is
+async fn handle_message(
+    drive: &mut DriveConnection,
+    feed: &FrameFeed,
+    pinned: &mut Option<Arc<crate::frame::ViewedFrame>>,
+    message: DriveMessage,
+) -> Option<Value> {
+    if let DriveMessage::Pin { frame } = message {
+        *pinned = feed.pin(frame);
+        return (frame != 0 && pinned.is_none()).then(|| json!({"t":"expired", "frame":frame}));
+    }
+    if let DriveMessage::Resize {
+        width,
+        height,
+        frame,
+    } = message
+    {
+        let expected = match frame {
+            Some(seq) => Some(feed.frame(seq)?.app?),
+            None => None,
+        };
+        drive
+            .resize(RuntimeResolution::clamped(width, height), expected)
+            .await;
+    } else {
+        drive.handle(&message).await;
+    }
+    match message {
+        DriveMessage::Drive { on: true } => Some(json!({"t":"drive", "on":drive.driving()})),
+        DriveMessage::LockSize { .. } | DriveMessage::Resize { .. } => {
+            Some(json!({"t":"lock_size", "locked":drive.size_locked()}))
+        }
+        _ => None,
+    }
+}
+
+/// Sends the current frame, then every new one, until the viewer goes away. Each binary message is
 /// the frame's sequence number (8 bytes, big-endian) followed by the JPEG.
-async fn send_frames(mut socket: SplitSink<WebSocket, Message>, feed: FrameFeed) {
+async fn send_frames(
+    mut socket: SplitSink<WebSocket, Message>,
+    feed: FrameFeed,
+    mut responses: tokio::sync::mpsc::Receiver<Value>,
+) {
     let mut frames = feed.subscribe();
     loop {
         let frame = frames.borrow_and_update().clone();
@@ -132,8 +184,17 @@ async fn send_frames(mut socket: SplitSink<WebSocket, Message>, feed: FrameFeed)
                 return;
             }
         }
-        if frames.changed().await.is_err() {
-            return;
+        loop {
+            tokio::select! {
+                changed = frames.changed() => {
+                    if changed.is_err() { return; }
+                    break;
+                }
+                response = responses.recv() => {
+                    let Some(response) = response else { return; };
+                    if socket.send(Message::Text(response.to_string().into())).await.is_err() { return; }
+                }
+            }
         }
     }
 }
@@ -154,8 +215,7 @@ pub(crate) fn statuses_for(state: &ViewerState) -> Json<Vec<BatchStatusView>> {
     )
 }
 
-/// Stores a batch from the page with the frame it was drawn on (or the current screen if
-/// that frame is no longer kept) and the app visible now.
+/// Store marks with their original frame and owner. Frame zero requests a live capture.
 async fn annotate(
     State(state): State<ViewerState>,
     Json(batch): Json<BatchInput>,
@@ -169,18 +229,25 @@ pub(crate) async fn annotate_for(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let unavailable =
         |err: wayai_core::CommandError| (StatusCode::SERVICE_UNAVAILABLE, err.to_string());
-    let frame = match state.feed.frame(batch.frame) {
-        Some(frame) => frame,
-        None => request(state.sink.as_ref(), Command::Screenshot)
-            .await
-            .map_err(unavailable)?,
+    let (app, frame) = if batch.frame == 0 {
+        let live = request(state.sink.as_ref(), |reply| Command::Snapshot {
+            cursor: true,
+            reply,
+        })
+        .await
+        .map_err(unavailable)?;
+        (live.app, live.image)
+    } else {
+        let frozen = state.feed.frame(batch.frame).ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                "That frame expired. Clear the marks and draw again on the live screen.".to_owned(),
+            )
+        })?;
+        (frozen.app, frozen.image)
     };
     let annotations = annotation_input::convert(batch.annotations, frame.resolution())
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let apps = request(state.sink.as_ref(), Command::ListApps)
-        .await
-        .map_err(unavailable)?;
-    let app = apps.iter().find(|app| app.visible).map(|app| app.id);
     let marks = annotations.len();
     let comments = annotations
         .iter()

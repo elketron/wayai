@@ -7,7 +7,6 @@ use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
 use smithay::reexports::pixman::Image;
-use smithay::utils::{Logical, Point};
 use wayai_core::{Resolution, Screenshot};
 
 use crate::canvas::Canvas;
@@ -93,17 +92,15 @@ impl OutputRenderer {
         }
     }
 
-    /// Redraws the whole output and returns its pixels. The agent cursor is drawn with its
-    /// tip at `cursor`, if given.
+    /// Redraws the output and returns the clean pixels.
     pub fn screenshot(
         &mut self,
         space: &Space<Window>,
         output: &Output,
-        cursor: Option<Point<f64, Logical>>,
     ) -> Result<Screenshot, RenderError> {
         match self {
-            Self::Gpu { canvas, .. } => canvas.screenshot(space, output, cursor),
-            Self::Software(canvas) => canvas.screenshot(space, output, cursor),
+            Self::Gpu { canvas, .. } => canvas.screenshot(space, output),
+            Self::Software(canvas) => canvas.screenshot(space, output),
         }
     }
 }

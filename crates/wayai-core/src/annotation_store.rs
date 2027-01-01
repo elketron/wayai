@@ -19,6 +19,7 @@ pub struct AnnotationStore {
 impl AnnotationStore {
     /// Batches kept; the oldest are dropped first.
     pub const HISTORY: usize = 50;
+    const MAX_FRAME_BYTES: usize = 160 * 1024 * 1024;
 
     /// Adds a batch and returns its id. Ids start at 1 and are never reused.
     pub fn submit(
@@ -42,8 +43,15 @@ impl AnnotationStore {
             resolved: false,
             replies: Vec::new(),
         });
-        if batches.len() > Self::HISTORY {
-            batches.pop_front();
+        let mut bytes = batches
+            .iter()
+            .map(|b| b.batch.frame.rgba().len())
+            .sum::<usize>();
+        while batches.len() > 1 && (batches.len() > Self::HISTORY || bytes > Self::MAX_FRAME_BYTES)
+        {
+            if let Some(old) = batches.pop_front() {
+                bytes -= old.batch.frame.rgba().len();
+            }
         }
         id
     }
@@ -116,11 +124,13 @@ impl AnnotationStore {
         Ok(())
     }
 
-    /// Every annotation in the unread batches, to draw over live screenshots.
-    pub fn unread_markup(&self) -> Vec<Annotation> {
+    /// Only overlay marks made in this app and coordinate system.
+    pub fn unread_markup(&self, app: Option<AppId>, size: crate::Resolution) -> Vec<Annotation> {
         self.lock()
             .iter()
-            .filter(|stored| !stored.read)
+            .filter(|stored| {
+                !stored.read && stored.batch.app == app && stored.batch.frame.resolution() == size
+            })
             .flat_map(|stored| stored.batch.annotations.iter().cloned())
             .collect()
     }
@@ -179,11 +189,21 @@ mod tests {
         let second = store.submit(None, comment("b"), frame());
 
         assert_eq!(store.unread_ids(), [first, second]);
-        assert_eq!(store.unread_markup().len(), 2);
+        assert_eq!(store.unread_markup(None, frame().resolution()).len(), 2);
+        assert!(
+            store
+                .unread_markup(None, Resolution::new(1, 2).unwrap())
+                .is_empty()
+        );
+        assert!(
+            store
+                .unread_markup(Some(AppId::new(1)), frame().resolution())
+                .is_empty()
+        );
         let taken: Vec<u32> = store.take_unread().iter().map(|b| b.batch.id).collect();
         assert_eq!(taken, [first, second]);
         assert!(store.unread_ids().is_empty());
-        assert!(store.unread_markup().is_empty());
+        assert!(store.unread_markup(None, frame().resolution()).is_empty());
         assert_eq!(store.recent(1)[0].batch.id, second);
     }
 

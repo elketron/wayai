@@ -16,6 +16,7 @@ use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 use test_client::pattern;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -71,6 +72,7 @@ async fn start_server(
         wayai_mcp::sessions_router(Arc::clone(&registry), goldens, finder, true, &shutdown).merge(
             wayai_viewer::sessions_router(Arc::clone(&registry), "eng", true),
         );
+    let app = support::access().protect(app);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("loopback port binds");
@@ -90,7 +92,9 @@ async fn connect(address: SocketAddr, query: &str) -> Result<Client, String> {
     } else {
         format!("http://{address}/mcp?{query}")
     };
-    let transport = StreamableHttpClientTransport::from_uri(url);
+    let config = StreamableHttpClientTransportConfig::with_uri(url)
+        .auth_header(support::token().expose().to_owned());
+    let transport = StreamableHttpClientTransport::from_config(config);
     ClientConfig::default()
         .serve(transport)
         .await
@@ -167,7 +171,8 @@ async fn http_request(
         String::new()
     };
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{content_headers}Connection: close\r\n\r\n{payload}"
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: {}\r\n{content_headers}Connection: close\r\n\r\n{payload}",
+        support::bearer()
     );
     stream
         .write_all(request.as_bytes())
@@ -209,11 +214,19 @@ async fn wait_for_session_count(address: SocketAddr, expected: usize) -> Vec<Val
     }
 }
 
-async fn next_ws_frame(address: SocketAddr, path: &str) -> (u16, u16, Vec<u8>) {
-    let url = format!("ws://{address}{path}");
-    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+async fn session_socket(address: SocketAddr, path: &str) -> support::ViewerSocket {
+    let mut request = support::viewer_socket_request(address);
+    *request.uri_mut() = format!("ws://{address}{path}")
+        .parse()
+        .expect("valid session stream URL");
+    tokio_tungstenite::connect_async(request)
         .await
-        .expect("viewer websocket connects");
+        .expect("viewer websocket connects")
+        .0
+}
+
+async fn next_ws_frame(address: SocketAddr, path: &str) -> (u16, u16, Vec<u8>) {
+    let mut socket = session_socket(address, path).await;
     loop {
         let msg = tokio::time::timeout(support::TIMEOUT, socket.next())
             .await
@@ -234,10 +247,7 @@ async fn drive_blocks_only_agents_in_the_viewed_session() {
     let (address, registry, shutdown, server) = start_server(4, None).await;
     let a = connect(address, "session=alpha").await.unwrap();
     let b = connect(address, "session=beta").await.unwrap();
-    let (mut viewer, _) =
-        tokio_tungstenite::connect_async(format!("ws://{address}/view/sessions/alpha/ws"))
-            .await
-            .unwrap();
+    let mut viewer = session_socket(address, "/view/sessions/alpha/ws").await;
     viewer
         .send(Message::Text(r#"{"t":"drive","on":true}"#.into()))
         .await
@@ -270,6 +280,67 @@ async fn drive_blocks_only_agents_in_the_viewed_session() {
     assert_ne!(call(&a, "key", key).await.is_error, Some(true));
     let _ = a.cancel().await;
     let _ = b.cancel().await;
+    shutdown.cancel();
+    server.await.unwrap();
+    registry.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires uv, Playwright and a local chromium executable"]
+async fn browser_viewer_controls() {
+    let (address, registry, shutdown, server) = start_server(4, None).await;
+    let phone = connect(address, "session=phone").await.unwrap();
+    let desktop = connect(address, "session=desktop").await.unwrap();
+    let launch = json!({"command":env!("CARGO_BIN_EXE_test-client"), "resolution":"420x840"});
+    let started = call(&phone, "launch", launch).await;
+    assert_ne!(started.is_error, Some(true), "{}", text_of(&started));
+    call(&phone, "wait_until_settled", json!({})).await;
+    let status = std::process::Command::new("uv")
+        .args(["run", "--no-project", "tests/viewer_browser.py"])
+        .arg(format!("http://{address}/view/sessions/phone"))
+        .env("WAYAI_TEST_TOKEN", support::token().expose())
+        .status()
+        .expect("uv starts");
+    let _ = phone.cancel().await;
+    let _ = desktop.cancel().await;
+    shutdown.cancel();
+    server.await.unwrap();
+    registry.shutdown_all().await;
+    assert!(status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_watched_session_releases_its_frames_without_polling_the_switcher() {
+    let (address, registry, shutdown, server) = start_server(4, None).await;
+    let lease = registry.open(None, None).await.unwrap();
+    let session = Arc::downgrade(lease.session());
+    let path = format!("/view/sessions/{}/ws", lease.session().id());
+    next_ws_frame(address, &path).await;
+    drop(lease);
+
+    // Bare viewers never fetch /view/sessions, even after the agent disconnects.
+    tokio::time::timeout(support::TIMEOUT, async {
+        while session.upgrade().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the media cache releases the closed session");
+    shutdown.cancel();
+    server.await.unwrap();
+    registry.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_lease_cannot_close_a_reused_session_id() {
+    let (_, registry, shutdown, server) = start_server(4, None).await;
+    let old = registry.open(None, None).await.unwrap();
+    let id = old.session().id().clone();
+    registry.close(&id).await.unwrap();
+    let replacement = registry.open(Some(id.as_str()), None).await.unwrap();
+    drop(old);
+    assert!(registry.get(&id).is_some());
+    assert!(!replacement.session().is_closed());
     shutdown.cancel();
     server.await.unwrap();
     registry.shutdown_all().await;

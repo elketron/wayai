@@ -78,6 +78,30 @@ fn kill_stops_the_app_and_its_window_disappears() {
 }
 
 #[test]
+fn shutdown_escalates_when_sigterm_is_ignored() {
+    let compositor = support::compositor(64, 48);
+    let handle = compositor.handle();
+    let app = support::launch(
+        handle,
+        support::shell("trap '' TERM; echo ready; exec sleep 30"),
+    )
+    .unwrap();
+    support::wait_for_app(handle, app.id, |_| {
+        support::logs(handle, app.id).unwrap().stdout == "ready\n"
+    });
+    compositor.shutdown().unwrap();
+    let process = std::path::PathBuf::from(format!("/proc/{}", app.pid));
+    let deadline = std::time::Instant::now() + support::TIMEOUT;
+    while process.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "app survived shutdown"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn kill_escalates_when_sigterm_is_ignored() {
     let compositor = support::compositor(64, 48);
     let handle = compositor.handle();
@@ -97,6 +121,40 @@ fn kill_escalates_when_sigterm_is_ignored() {
             ..
         }
     ));
+}
+
+#[test]
+fn kill_stops_a_child_that_outlives_the_group_leader() {
+    let compositor = support::compositor(64, 48);
+    let handle = compositor.handle();
+    let script = "(trap '' TERM; echo ready; exec sleep 8) & echo $!; wait";
+    let app = support::launch(handle, support::shell(script)).unwrap();
+    support::wait_for_app(handle, app.id, |_| {
+        support::logs(handle, app.id)
+            .unwrap()
+            .stdout
+            .lines()
+            .count()
+            == 2
+    });
+    let child = support::logs(handle, app.id)
+        .unwrap()
+        .stdout
+        .lines()
+        .find_map(|line| line.parse::<u32>().ok())
+        .unwrap();
+    support::kill(handle, app.id).unwrap();
+    compositor.shutdown().unwrap();
+
+    // An orphaned zombie can remain in /proc briefly until its new parent reaps it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while let Ok(stat) = std::fs::read_to_string(format!("/proc/{child}/stat")) {
+        if stat.contains(") Z ") {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "child survived kill");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -200,6 +258,30 @@ fn reports_unknown_apps_and_failed_spawns() {
     assert!(matches!(missing, Err(CommandError::SpawnFailed { .. })));
     assert_eq!(unknown, Err(CommandError::UnknownApp(AppId::new(42))));
     assert!(support::list_apps(handle).is_empty());
+}
+
+#[test]
+fn unsuccessful_switch_does_not_promote_a_background_app() {
+    let compositor = support::compositor(320, 200);
+    let handle = compositor.handle();
+    let front = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, front.id, |a| a.visible);
+    let mut spec = support::spec(
+        "sh",
+        &[
+            "-c",
+            "sleep 0.25; exec \"$0\"",
+            env!("CARGO_BIN_EXE_test-client"),
+        ],
+    );
+    spec.background = true;
+    let back = support::launch(handle, spec).unwrap();
+    assert_eq!(
+        support::switch_to(handle, back.id).unwrap_err(),
+        CommandError::AppHasNoWindow(back.id)
+    );
+    let ready = support::wait_for_app(handle, back.id, |a| a.size.is_some());
+    assert!(!ready.visible);
 }
 
 #[test]

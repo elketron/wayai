@@ -62,7 +62,7 @@ impl RunningCompositor {
     }
 
     /// Stops the compositor now, even if other handles remain, and waits for it. Running
-    /// apps get SIGTERM.
+    /// apps get SIGTERM followed by SIGKILL after the grace period.
     ///
     /// # Errors
     /// Returns the error the event loop stopped with, or [`CompositorError::Panicked`].

@@ -46,16 +46,6 @@ impl SessionsViewerState {
         })
     }
 
-    /// Drops cached frame feeds for sessions that are no longer active.
-    pub(crate) fn prune(&self) {
-        let mut cache = self.media.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.retain(|id, entry| {
-            self.registry
-                .get(id)
-                .is_some_and(|live| Arc::ptr_eq(&live, &entry.session))
-        });
-    }
-
     fn media_for(&self, id: &SessionId, session: &Arc<Session>) -> SessionMedia {
         let mut cache = self.media.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = cache.get(id)
@@ -64,11 +54,30 @@ impl SessionsViewerState {
             return existing.clone();
         }
         let lifetime = Arc::clone(session);
+        // Bare viewers never poll the switcher. Evict on stream shutdown, even
+        // if no other HTTP request arrives, leaving any replacement session alone.
+        let media_cache = Arc::downgrade(&self.media);
+        let owner = Arc::clone(session);
+        let evict = move || {
+            let Some(media) = media_cache.upgrade() else {
+                return;
+            };
+            let mut cache = media.lock().unwrap_or_else(PoisonError::into_inner);
+            if cache
+                .get(owner.id())
+                .is_some_and(|entry| Arc::ptr_eq(&entry.session, &owner))
+            {
+                cache.remove(owner.id());
+            }
+        };
         let media = SessionMedia {
             session: Arc::clone(session),
-            feed: FrameFeed::start_until(session.sink(), session.drive(), async move {
-                lifetime.closed().await;
-            }),
+            feed: FrameFeed::start_until(
+                session.sink(),
+                session.drive(),
+                async move { lifetime.closed().await },
+                evict,
+            ),
             text_boxes: Arc::default(),
         };
         cache.insert(id.clone(), media.clone());

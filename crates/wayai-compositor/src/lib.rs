@@ -8,7 +8,6 @@ mod apps;
 mod canvas;
 mod client_state;
 mod config;
-mod cursor;
 mod error;
 mod event_loop;
 mod frame_damage;

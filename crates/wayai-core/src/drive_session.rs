@@ -22,6 +22,6 @@ impl DriveSession {
 
 impl Drop for DriveSession {
     fn drop(&mut self) {
-        self.control.end_one();
+        self.control.end();
     }
 }

@@ -11,7 +11,7 @@ and deterministic:
   your real cursor and keyboard are untouched.
 - **A person can watch and help** in a browser: a live view of the session, plus annotations
   (boxes, arrows, comments) the agent reads and replies to, or a Drive mode that hands the
-  person the mouse and keyboard (the agent's input waits until they are done).
+  person the mouse and keyboard (the agent can still take screenshots).
 
 It runs headless as a normal user process, rendering on the GPU when one is available.
 
@@ -41,30 +41,37 @@ To watch the session, open the address this prints in a browser:
 wayai --print-url    # http://127.0.0.1:7878/view?token=...
 ```
 
-(with the same `--listen` and `--token-file` as the running wayai, if it has any). The
-**Drive** button there sends your mouse, wheel and keyboard to the app (touch stays view-only) and pauses the agent's input
-until you click **Stop driving**; the agent is told afterwards that you drove. Browser
-shortcuts such as Ctrl+W cannot be blocked by a page. Recordings mark that a person drove,
-but do not record their input, so a replay cannot repeat it.
+(with the same `--listen` and `--token-file` as the running wayai, if it has any).
 
-**Fit** and **Auto-fit** (next to Drive) make the app fill the space the page gives it,
-rendered at that size rather than stretched. Fit measures the area the screen image has (the
-page minus its toolbar, banner and side panel, not the whole window), multiplies it by the
-display's `devicePixelRatio`, rounds each side down to an even number, keeps it within
-320x200..3840x2160, and asks wayai to give the visible app that resolution. Auto-fit (on by
-default; the page remembers your choice for the tab in `sessionStorage`) does the same once the
-page has its first frame, and again about 300 ms after the area last changed size, but only when
-the result differs from the screen's current size. It does not refit when the agent switches to
-another app or resizes one itself; press Fit for that. The agent's
-next tool result tells it the new size. Resizing needs the same right as driving: with
-`--no-drive`, or on `drive=0` and bare pages, the buttons are not there and wayai refuses the
-request; it does not need Drive to be on, and does not pause the agent. The screen image itself
-always fills the area at its aspect ratio, scaled up as well as down.
+### Viewer controls
 
-The page sends these as JSON text on its WebSocket (`/view/sessions/<id>/ws`), next to the Drive messages:
-`{"t":"resize","width":1920,"height":1080}` in device pixels. wayai rounds odd sides down and
-clamps the size to the bounds above, applies it to the visible app (the one the screen is sized
-for), and ignores it with `--no-drive` or when the app already has that size.
+Opening the viewer scales the picture locally and leaves the app's resolution alone.
+On narrow screens, open **Tools** for drawing tools and display settings.
+
+- **Drive** requests exclusive use of the mouse, wheel and keyboard. The banner appears
+  when the server grants control. Touch stays view-only. Click **Stop driving** or press
+  **Shift+Esc** to hand control back. Disconnecting releases held keys and buttons.
+  The browser keeps some shortcuts such as Ctrl+W.
+- **Fit app** changes the visible app's resolution once. It measures the available space
+  in device pixels, keeps portrait screens upright, and uses even sides within
+  320×200 to 3840×2160. The agent learns the new size on its next tool result.
+- **Auto-fit** is off by default. Turn it on to fit immediately and again about 300 ms
+  after the available space changes. Switching sessions turns it off.
+- **Lock size** blocks Fit and Auto-fit across viewers of this session. The agent can
+  still use `set_resolution`. While someone drives, only that viewer can resize or
+  change the lock. With `--no-drive` the server disables driving and viewer resizing.
+- **Text boxes** outlines OCR results locally. It's off by default; the browser remembers
+  your choice. **Laser** leaves a temporary trail that stays in your browser.
+- **Close** asks for confirmation before stopping the session and its apps. The viewer
+  then waits for you to select another session.
+
+The page sends JSON on its WebSocket (`/view/sessions/<id>/ws`), for example
+`{"t":"resize","frame":42,"width":1920,"height":1080}`. The frame number identifies the
+app you were watching. A resize is ignored if the app has changed, resizing is disabled,
+or the app already has that size. Older clients can omit `frame` to target the visible app.
+`{"t":"lock_size","locked":true}` locks viewer resizing. Drive requests receive a text
+message `{"t":"drive","on":true}` on success or `{"t":"drive","on":false}` if refused.
+Screen frames remain binary messages: an eight-byte big-endian sequence number followed by JPEG.
 
 ### Access
 
@@ -92,8 +99,11 @@ for), and ignores it with `--no-drive` or when the app already has that size.
 
 In the viewer, drag a **Box** and type an optional comment. Enter saves the note, Escape
 discards the edit, and clicking **Send to agent** includes the current text. To edit a
-note before sending, choose **Comment** and click inside the box. In **Drive**, the viewer
-uses the local mouse cursor so its position doesn't have to travel through the video feed.
+note before sending, choose **Comment** and click inside the box. Drawing freezes the frame
+and asks the server to retain it until you send, clear or disconnect. If it expires,
+the server rejects the submission (HTTP 409) so you can redraw on the current screen.
+Unread marks appear on agent screenshots only for the original app and resolution.
+In **Drive**, the viewer uses the local mouse cursor.
 
 `/view/sessions/<id>?bare=1` shows only the screen, filling the window, with no toolbar, annotation tools,
 Drive button or side panel. Its page only receives frames; it sends nothing to the server. It
@@ -122,7 +132,8 @@ forwards, the WebSocket handshake included, and must not forward the browser's `
 (its origin is the proxy's, not wayai's, so wayai would refuse it); who may reach the proxy is
 then the proxy's decision.
 
-For a persistent named session, use `/mcp?session=android` with the same authorization header. Drive and Fit affect only the selected session. For bare embeds use `/view/sessions/android?bare=1`.
+For a persistent named session, use `/mcp?session=android` with the same authorization header.
+Drive and Fit app affect only the selected session. For bare embeds use `/view/sessions/android?bare=1`.
 
 Each connecting agent gets its own isolated Wayland compositor (and Xwayland display).
 Watch and switch between live sessions at <http://127.0.0.1:7878/view> (or directly at
@@ -161,6 +172,12 @@ Options:
 
 ## MCP tools
 
+The compositor runs one agent gesture at a time, even across connections to the same
+session. Starting Drive interrupts the current gesture, cancels queued gestures and
+refuses new agent input until control returns. A change of window or output size also
+interrupts gestures. Check the screen before continuing: part of an interrupted action
+may already have reached the app.
+
 Input actions and `launch`, `switch_to`, `restart`, `kill`, `set_resolution` accept
 `screenshot_ms`. For example, `click` with `{"x":100,"y":50,"screenshot_ms":200}` returns
 a full-size PNG 200 ms after the click completes. Use `"screenshot_ms":[0,150,500]` for
@@ -183,6 +200,22 @@ for a replay checkpoint.
 | `start_recording`, `stop_recording`, `list_recordings`, `replay` | Record a session (screen + timeline of actions and annotations; auto-stops after 2 min by default via `max_duration_secs`), watch it at `/view/recordings`, replay it as a regression test |
 | `annotations`, `reply_annotation` | Read what the person drew in the viewer, answer and resolve it |
 
+### Recording and replay
+
+Recordings order tool calls by dispatch time and include viewer resolution changes.
+Each successful `screenshot` saves a full-size, cursor-free checkpoint from that same
+frame, before annotations, cropping or scaling. Replay skips rejected actions, reruns
+every `assert_screen` (including previously failed assertions), and reports missing
+checkpoints as failures. Start recording before launching apps: replay refuses to act on
+an app ID it cannot match to a replayed launch.
+
+The viewer can play a recording in progress. Replay requires a finished recording and
+checks the event log before stopping any running apps. New recordings store an event
+count so replay can also detect missing whole lines.
+
+Recordings mark when someone drove, but omit their mouse and keyboard events. A replay
+cannot reproduce those interactions.
+
 ## Layout
 
 ```
@@ -190,8 +223,8 @@ crates/
   wayai-core/        shared types: commands, geometry, screenshots, annotations, session ids
   wayai-sessions/    multi-session registry, per-session lifecycle and idle reaper
   wayai-compositor/  smithay compositor: rendering, input injection, app stack, Xwayland
-  wayai-mcp/         MCP server (streamable HTTP)
-  wayai-viewer/      browser viewer, annotation endpoints and recording player
+  wayai-mcp/         MCP server (streamable HTTP), with tool implementations in src/server/
+  wayai-viewer/      viewer routes, embedded HTML, CSS and JavaScript in assets/, recording player
   wayai-access/      who may use the HTTP listener: the token and the same-origin rule
   wayai-record/      session recording on disk
   wayai/             the binary
@@ -210,6 +243,13 @@ WAYAI_TEST_RENDERER=gpu cargo test  # the same suite on the GPU
 
 The end-to-end tests start a real compositor and real client processes and check screenshot
 pixels and the input the clients received.
+
+The optional browser test uses `uv`, Playwright and a local `chromium` executable.
+It starts its own authenticated loopback server and exercises desktop and mobile layouts:
+
+```sh
+cargo test -p test-client --test sessions browser_viewer_controls -- --ignored
+```
 
 ## CI and releases
 

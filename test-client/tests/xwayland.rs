@@ -38,6 +38,21 @@ fn typed(events: &[ClientEvent]) -> String {
 }
 
 #[test]
+fn shutting_down_xwayland_releases_the_compositor_and_app_sockets() {
+    let (compositor, id) = ready_x11_client();
+    let runtime = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let socket = runtime.join(compositor.socket_name());
+    let app = runtime.join(format!(
+        "{}-app{id}",
+        compositor.socket_name().to_string_lossy()
+    ));
+    assert!(socket.exists() && app.exists());
+    compositor.shutdown().unwrap();
+    assert!(!socket.exists(), "leaked compositor socket: {socket:?}");
+    assert!(!app.exists(), "leaked app socket: {app:?}");
+}
+
+#[test]
 fn x11_window_fills_the_output_and_belongs_to_its_app() {
     let (compositor, id) = ready_x11_client();
     let handle = compositor.handle();
@@ -155,6 +170,46 @@ fn launched_apps_get_xwaylands_display() {
 }
 
 #[test]
+fn x11_menu_only_draws_and_receives_clicks_with_its_owner() {
+    let compositor = support::compositor_with_xwayland(320, 200);
+    let handle = compositor.handle();
+    let spec = support::spec(
+        env!("CARGO_BIN_EXE_test-client-x11"),
+        &["--x11-secondary", "menu"],
+    );
+    let x11 = support::launch(handle, spec).unwrap();
+    support::wait_for_screenshot(handle, |s| s.pixel(10, 10) == Some([255; 4]));
+    let native = support::launch(handle, support::test_client_spec()).unwrap();
+    support::wait_for_app(handle, native.id, |app| app.visible);
+    assert_eq!(
+        support::screenshot(handle).pixel(10, 10),
+        Some(pattern::TOP_LEFT)
+    );
+    support::input(
+        handle,
+        InputAction::Click {
+            at: ScreenPoint::new(10, 10),
+            button: MouseButton::Left,
+        },
+    )
+    .unwrap();
+    support::app_events_until(handle, native.id, |e| {
+        matches!(
+            e,
+            ClientEvent::Button {
+                pressed: true,
+                x: 10.0,
+                y: 10.0,
+                ..
+            }
+        )
+    });
+    support::switch_to(handle, x11.id).unwrap();
+    // Sample away from the cursor tip at (10, 10).
+    assert_eq!(support::screenshot(handle).pixel(40, 40), Some([255; 4]));
+}
+
+#[test]
 fn auxiliary_utility_window_does_not_cover_main_window() {
     let compositor = support::compositor_with_xwayland(320, 200);
     let handle = compositor.handle();
@@ -196,10 +251,13 @@ fn dialog_window_appears_on_top_of_main_window() {
     );
     let app = support::launch(handle, spec).expect("test-client-x11 launches");
 
-    let shot = support::wait_for_screenshot(handle, |shot| {
-        shot.pixel(319, 199) == Some([255, 255, 255, 255])
+    // The main window also has a white bottom-right quadrant. Wait for the
+    // dialog itself, then check it covers the entire output.
+    support::wait_for_app(handle, app.id, |a| {
+        a.visible && a.title.as_deref() == Some("secondary")
     });
-    assert_eq!(shot.pixel(0, 0), Some([255, 255, 255, 255]));
-    let info = support::wait_for_app(handle, app.id, |a| a.title.as_deref() == Some("secondary"));
-    assert!(info.visible);
+    let shot = support::wait_for_screenshot(handle, |shot| {
+        shot.pixel(0, 0) == Some([255; 4]) && shot.pixel(319, 199) == Some([255; 4])
+    });
+    assert!(shot.rgba().chunks_exact(4).all(|pixel| pixel == [255; 4]));
 }

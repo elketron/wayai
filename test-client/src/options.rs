@@ -13,7 +13,7 @@ pub struct Options {
     pub clipboard: ClipboardTask,
     pub animation: Option<Animation>,
     pub a11y: bool,
-    /// X11 only: open a secondary window after the first draw ("utility" or "dialog").
+    /// X11 only: open a secondary window after the first draw ("utility", "menu" or "dialog").
     pub x11_secondary: Option<String>,
 }
 

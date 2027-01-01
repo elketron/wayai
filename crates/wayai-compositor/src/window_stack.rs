@@ -71,12 +71,17 @@ impl WindowStack {
         self.windows.len() != before
     }
 
-    pub fn add_overlay(&mut self, window: Window) {
+    pub fn add_overlay(&mut self, surface: X11Surface, app: Option<AppId>) {
+        let window = Window::new_x11_window(surface);
+        window.user_data().insert_if_missing(|| X11App(app));
         self.overlays.push(window);
     }
 
-    pub fn overlays(&self) -> &[Window] {
-        &self.overlays
+    pub fn visible_overlays(&self) -> impl Iterator<Item = &Window> {
+        let owner = self.visible().and_then(app_of);
+        self.overlays
+            .iter()
+            .filter(move |w| owner.is_some() && app_of(w) == owner)
     }
 
     /// The managed X11 window for `surface`, mapped or pending.

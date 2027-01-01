@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wayai screen</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #111;
+    color: #bbb; font: 13px system-ui, sans-serif; }
+  body { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+  #screen { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0;
+    -webkit-user-drag: none; }
+  #screen[hidden], #lost[hidden] { display: none; }
+  #lost { position: fixed; left: 50%; top: 8px; transform: translateX(-50%);
+    padding: 3px 10px; border-radius: 999px; background: rgba(27, 27, 27, 0.9); }
+</style>
+</head>
+<body>
+<img id="screen" alt="wayai screen" draggable="false" hidden>
+<div id="lost" role="status" hidden>disconnected, retrying…</div>
+<script>
+// The bare page: only the live screen. It receives frames and nothing else: this page sends no
+// message and makes no other request. Everything below the frame stream is local to the page.
+//
+// Contract for a host that embeds this page (an app's webview, an iframe):
+//
+//   Frame size. `window.wayaiBare.frame` is `{ width, height }`, the pixel size of the frame
+//   being shown, or null until the first frame. When it changes (the first frame, or the
+//   application's screen changing resolution) the page dispatches a `wayai-frame` event on
+//   `window` with that object as `event.detail`. A host reads the global once its page has
+//   loaded and listens for the event after that.
+//
+//   Fit. `window.wayaiBare.setFit(mode)` chooses how the frame fills the window at 1x:
+//     "contain"      the whole frame is visible, with bands where its shape differs from the
+//                    window's (the default);
+//     "fill-height"  the frame is scaled to the window's height, so it is wider than the window
+//                    when its shape is wider, and is panned sideways.
+//   Choosing a fit (also the one already chosen) resets zoom and pan. Anything else is ignored.
+//
+//   Gestures, in every fit: pinch zooms around the pinch centre from the fit (1x) up to twice
+//   the frame's native size; one finger pans; a double tap toggles between the fit and the
+//   native size centred on the tap. Panning never shows empty space beyond a frame edge that is
+//   larger than the window. A mouse wheel zooms around the pointer and a mouse drag pans.
+//   Zoom and pan are local to the page and are not kept across reloads.
+
+// --- view math begin: pure functions, no DOM, checked in a headless browser ---
+const MAX_NATIVE_ZOOM = 2;
+const FITS = ["contain", "fill-height"];
+
+// The scale (page px per frame px) at which the fit shows the frame at 1x zoom.
+function fitScale(fit, frame, view) {
+  const byHeight = view.height / frame.height;
+  return fit === "fill-height" ? byHeight : Math.min(byHeight, view.width / frame.width);
+}
+
+// The most the zoom may be: the frame's native size times two, and never below 1x.
+function maxZoom(scale) {
+  return Math.max(1, MAX_NATIVE_ZOOM / scale);
+}
+
+// One axis of the offset: centred when the content fits in the room, else kept inside it.
+function clampAxis(offset, content, room) {
+  if (content <= room) return (room - content) / 2;
+  return Math.min(0, Math.max(room - content, offset));
+}
+
+// A view is `{ zoom, x, y }`: the zoom over the fit, and the frame's top-left corner in the window.
+function clampView(v, scale, frame, view) {
+  const s = scale * v.zoom;
+  return { zoom: v.zoom, x: clampAxis(v.x, frame.width * s, view.width), y: clampAxis(v.y, frame.height * s, view.height) };
+}
+
+// The fit at 1x, centred.
+function fitView(scale, frame, view) {
+  const x = (view.width - frame.width * scale) / 2;
+  const y = (view.height - frame.height * scale) / 2;
+  return clampView({ zoom: 1, x, y }, scale, frame, view);
+}
+
+// Zoom to `zoom` keeping the frame point under (cx, cy) where it is.
+function zoomAbout(v, zoom, cx, cy, scale, frame, view) {
+  const next = Math.min(maxZoom(scale), Math.max(1, zoom));
+  const k = next / v.zoom;
+  return clampView({ zoom: next, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k }, scale, frame, view);
+}
+
+function panBy(v, dx, dy, scale, frame, view) {
+  return clampView({ zoom: v.zoom, x: v.x + dx, y: v.y + dy }, scale, frame, view);
+}
+
+// A double tap: from a zoomed view back to the fit; from the fit to the native size (1:1)
+// with the tapped frame point in the middle of the window (as far as the edges allow).
+function toggleNative(v, cx, cy, scale, frame, view) {
+  if (v.zoom > 1.001) return fitView(scale, frame, view);
+  const zoom = Math.min(maxZoom(scale), Math.max(1, 1 / scale));
+  if (zoom <= 1) return v;
+  const s = scale * zoom;
+  const fx = (cx - v.x) / (scale * v.zoom);
+  const fy = (cy - v.y) / (scale * v.zoom);
+  return clampView({ zoom, x: view.width / 2 - fx * s, y: view.height / 2 - fy * s }, scale, frame, view);
+}
+// --- view math end ---
+
+const screen = document.getElementById("screen");
+const lost = document.getElementById("lost");
+const base = location.pathname.replace(/\/+$/, "");
+const root = document.documentElement;
+let objectUrl = null;
+let fit = "contain";
+let frame = null;
+let current = null;
+const host = { frame: null, setFit };
+window.wayaiBare = host;
+
+function windowSize() {
+  return { width: root.clientWidth, height: root.clientHeight };
+}
+
+function scaleNow() {
+  return fitScale(fit, frame, windowSize());
+}
+
+function draw() {
+  if (!frame || !current) return;
+  const s = scaleNow() * current.zoom;
+  screen.style.width = `${frame.width}px`;
+  screen.style.height = `${frame.height}px`;
+  screen.style.transform = `translate(${current.x}px, ${current.y}px) scale(${s})`;
+}
+
+function resetView() {
+  if (!frame) return;
+  current = fitView(scaleNow(), frame, windowSize());
+  draw();
+}
+
+function setFit(mode) {
+  if (!FITS.includes(mode)) return;
+  fit = mode;
+  resetView();
+}
+
+function frameSized() {
+  const width = screen.naturalWidth;
+  const height = screen.naturalHeight;
+  if (!width || !height) return;
+  if (frame && frame.width === width && frame.height === height) return;
+  frame = { width, height };
+  host.frame = frame;
+  resetView();
+  window.dispatchEvent(new CustomEvent("wayai-frame", { detail: frame }));
+}
+
+function change(update) {
+  if (!frame || !current) return;
+  current = update(current, scaleNow(), frame, windowSize());
+  draw();
+}
+
+// Pointers: one pans, two pinch, a quick second tap near the first toggles the native size.
+const pointers = new Map();
+let tap = null;
+let lastTap = null;
+
+function centreOf() {
+  const [a, b] = [...pointers.values()];
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.hypot(a.x - b.x, a.y - b.y) };
+}
+
+function onDown(event) {
+  document.body.setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  tap = pointers.size === 1 ? { x: event.clientX, y: event.clientY, at: event.timeStamp } : null;
+}
+
+function onMove(event) {
+  const was = pointers.get(event.pointerId);
+  if (!was) return;
+  const before = pointers.size === 2 ? centreOf() : null;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (tap && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10) tap = null;
+  if (!before) {
+    change((v, s, f, w) => panBy(v, event.clientX - was.x, event.clientY - was.y, s, f, w));
+    return;
+  }
+  const after = centreOf();
+  change((v, s, f, w) => {
+    const zoomed = zoomAbout(v, v.zoom * (after.gap / before.gap), before.x, before.y, s, f, w);
+    return panBy(zoomed, after.x - before.x, after.y - before.y, s, f, w);
+  });
+}
+
+function onUp(event) {
+  if (!pointers.delete(event.pointerId)) return;
+  const quick = tap && event.timeStamp - tap.at < 300;
+  tap = null;
+  if (!quick || event.type === "pointercancel") return;
+  const near = lastTap && event.timeStamp - lastTap.at < 350 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40;
+  lastTap = near ? null : { x: event.clientX, y: event.clientY, at: event.timeStamp };
+  if (near) change((v, s, f, w) => toggleNative(v, event.clientX, event.clientY, s, f, w));
+}
+
+function onWheel(event) {
+  event.preventDefault();
+  const lines = event.deltaMode === 1 ? 16 : 1;
+  const factor = Math.exp(-event.deltaY * lines * 0.002);
+  change((v, s, f, w) => zoomAbout(v, v.zoom * factor, event.clientX, event.clientY, s, f, w));
+}
+
+const surface = document.body;
+surface.addEventListener("pointerdown", onDown);
+surface.addEventListener("pointermove", onMove);
+surface.addEventListener("pointerup", onUp);
+surface.addEventListener("pointercancel", onUp);
+surface.addEventListener("wheel", onWheel, { passive: false });
+screen.addEventListener("dragstart", (event) => event.preventDefault());
+screen.addEventListener("load", frameSized);
+window.addEventListener("resize", resetView);
+
+function connect() {
+  const url = new URL(`${base}/ws${location.search}`, location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const stream = new WebSocket(url);
+  stream.binaryType = "blob";
+  stream.onopen = () => { lost.hidden = true; };
+  stream.onmessage = async (event) => {
+    const buffer = await event.data.arrayBuffer();
+    const next = URL.createObjectURL(new Blob([buffer.slice(8)], { type: "image/jpeg" }));
+    screen.src = next;
+    screen.hidden = false;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = next;
+  };
+  stream.onclose = () => {
+    lost.hidden = false;
+    setTimeout(connect, 1000);
+  };
+}
+
+connect();
+</script>
+</body>
+</html>

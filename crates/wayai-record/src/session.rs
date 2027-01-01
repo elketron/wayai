@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ pub struct Session {
     frames: File,
     frame_count: u32,
     event_count: usize,
+    /// Ordered at dispatch. A slow call must not move behind later events.
+    pending: VecDeque<(TimelineEvent, bool)>,
     checkpoint_count: u32,
     /// Cancelled when the session stops, which ends its frame capture.
     cancel: CancellationToken,
@@ -52,6 +55,7 @@ impl Session {
             frames,
             frame_count: 0,
             event_count: 0,
+            pending: VecDeque::new(),
             checkpoint_count: 0,
             cancel,
         })
@@ -65,19 +69,43 @@ impl Session {
         &self.name
     }
 
-    /// Whether this session was stopped (a new one may already be running).
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
-    }
-
     /// Milliseconds from the start of the recording to `at` (0 if before it).
     pub fn ms_at(&self, at: Instant) -> u64 {
         millis(at.saturating_duration_since(self.started))
     }
 
-    pub fn append_event(&mut self, event: &TimelineEvent) -> Result<(), RecordError> {
-        append_line(&mut self.events, &self.dir.join("events.jsonl"), event)?;
-        self.event_count += 1;
+    pub fn reserve(&mut self, event: TimelineEvent) -> usize {
+        let sequence = self.event_count + self.pending.len();
+        self.pending.push_back((event, false));
+        sequence
+    }
+
+    pub fn complete(
+        &mut self,
+        sequence: usize,
+        update: impl FnOnce(&mut TimelineEvent),
+    ) -> Result<(), RecordError> {
+        if let Some((event, ready)) = self.pending.get_mut(sequence - self.event_count) {
+            update(event);
+            *ready = true;
+        }
+        self.flush_ready(false)
+    }
+
+    pub fn append_event(&mut self, event: TimelineEvent) -> Result<(), RecordError> {
+        self.pending.push_back((event, true));
+        self.flush_ready(false)
+    }
+
+    fn flush_ready(&mut self, stopping: bool) -> Result<(), RecordError> {
+        while let Some((event, ready)) = self.pending.front() {
+            if !ready && !stopping {
+                break;
+            }
+            append_line(&mut self.events, &self.dir.join("events.jsonl"), event)?;
+            self.pending.pop_front();
+            self.event_count += 1;
+        }
         Ok(())
     }
 
@@ -106,8 +134,10 @@ impl Session {
     /// Stops frame capture and records the duration.
     pub fn finish(mut self) -> Result<RecordingSummary, RecordError> {
         self.cancel.cancel();
+        self.flush_ready(true)?;
         let duration = millis(self.started.elapsed());
         self.meta.duration_ms = Some(duration);
+        self.meta.event_count = Some(self.event_count);
         write_json(&self.dir.join("meta.json"), &self.meta)?;
         Ok(RecordingSummary {
             name: self.name.to_string(),
