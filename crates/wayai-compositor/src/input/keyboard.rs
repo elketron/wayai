@@ -3,9 +3,8 @@ use smithay::input::keyboard::{FilterResult, Keycode, Keysym, xkb};
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::SERIAL_COUNTER;
-use wayai_core::{CommandError, KeyCombo, Modifier, PhysicalKey, Reply};
+use wayai_core::{CommandError, KeyCombo, Modifier, PhysicalKey};
 
 use super::generated_keymap;
 use super::key_position::KeyPosition;
@@ -61,10 +60,10 @@ pub fn physical(state: &mut State, key: PhysicalKey, pressed: bool) -> Result<()
     Ok(())
 }
 
-/// Types `text` key by key and answers `reply` once done. Text the US layout covers is typed
+/// Types `text` key by key. Text the US layout covers is typed
 /// on it; otherwise on generated keymaps holding exactly the needed characters. Every
 /// character is checked first, so either all of the text is typed or none of it is.
-pub fn type_text(state: &mut State, text: &str, reply: Reply<()>) {
+pub fn type_text(state: &mut State, text: &str) {
     let keysyms: Vec<Keysym> = text.chars().map(keysym_for_char).collect();
     let untypable: String = text
         .chars()
@@ -73,7 +72,7 @@ pub fn type_text(state: &mut State, text: &str, reply: Reply<()>) {
         .map(|(c, _)| c)
         .collect();
     if !untypable.is_empty() {
-        let _ = reply.send(Err(CommandError::UntypableText(untypable)));
+        super::complete(state, Err(CommandError::UntypableText(untypable)));
         return;
     }
 
@@ -81,19 +80,19 @@ pub fn type_text(state: &mut State, text: &str, reply: Reply<()>) {
     let Some(positions) = positions else {
         let chunks = chunks(&keysyms, state.keys.spare_keycodes().len());
         if !focus_is_x11(state) || state.generated_keymap.is_none() {
-            type_chunks(state, chunks, reply);
+            type_chunks(state, chunks);
             return;
         }
         // Xwayland must take the layout back before our X11 mapping goes on top of it;
         // otherwise its late keymap reload would wipe that mapping.
         match use_layout(state) {
-            Ok(()) => type_chunks_later(state, chunks, reply),
-            Err(err) => drop(reply.send(Err(err))),
+            Ok(()) => type_chunks_later(state, chunks),
+            Err(err) => super::complete(state, Err(err)),
         }
         return;
     };
     let result = use_layout(state).map(|()| type_on_layout(state, &positions));
-    let _ = reply.send(result);
+    super::complete(state, result);
 }
 
 fn type_on_layout(state: &mut State, positions: &[KeyPosition]) {
@@ -114,36 +113,25 @@ struct Chunk {
     distinct: Vec<Keysym>,
 }
 
-/// Types the first chunk now and the rest after [`CHUNK_GAP`] each, then answers `reply`.
-fn type_chunks(state: &mut State, mut chunks: VecDeque<Chunk>, reply: Reply<()>) {
+/// Types the first chunk now and the rest after [`CHUNK_GAP`] each.
+fn type_chunks(state: &mut State, mut chunks: VecDeque<Chunk>) {
     let Some(chunk) = chunks.pop_front() else {
-        let _ = reply.send(Ok(()));
+        super::complete(state, Ok(()));
         return;
     };
     if let Err(err) = type_chunk(state, &chunk) {
-        let _ = reply.send(Err(err));
+        super::complete(state, Err(err));
         return;
     }
     if chunks.is_empty() {
-        let _ = reply.send(Ok(()));
+        super::complete(state, Ok(()));
         return;
     }
-    type_chunks_later(state, chunks, reply);
+    type_chunks_later(state, chunks);
 }
 
-/// Types `chunks` after [`CHUNK_GAP`], then answers `reply`.
-fn type_chunks_later(state: &mut State, chunks: VecDeque<Chunk>, reply: Reply<()>) {
-    let mut rest = Some((chunks, reply));
-    let next = Timer::from_duration(CHUNK_GAP);
-    let inserted = state.loop_handle.insert_source(next, move |_, (), data| {
-        if let Some((chunks, reply)) = rest.take() {
-            type_chunks(&mut data.state, chunks, reply);
-        }
-        TimeoutAction::Drop
-    });
-    if let Err(err) = inserted {
-        tracing::error!(%err, "could not schedule the rest of the text");
-    }
+fn type_chunks_later(state: &mut State, chunks: VecDeque<Chunk>) {
+    super::later(state, CHUNK_GAP, move |state| type_chunks(state, chunks));
 }
 
 fn type_chunk(state: &mut State, chunk: &Chunk) -> Result<(), CommandError> {

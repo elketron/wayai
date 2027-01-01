@@ -11,7 +11,7 @@ use smithay::wayland::socket::ListeningSocketSource;
 use wayai_core::{AppId, AppInfo, AppLogs, CommandError, LaunchSpec, Reply, RuntimeResolution};
 
 use super::app::App;
-use super::exit_waiter::ExitWaiter;
+use super::exit_waiter::{ExitWaiter, StopState};
 use super::process;
 use super::process_event::{ProcessEvent, ProcessEventKind};
 use crate::client_state::ClientState;
@@ -82,10 +82,11 @@ pub fn switch_to(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> 
     if !app.is_running() {
         return Err(CommandError::AppNotRunning(id));
     }
-    app.bring_to_front();
     if !state.windows.raise_app(id) {
         return Err(CommandError::AppHasNoWindow(id));
     }
+    app.bring_to_front();
+    state.arriving = None;
     state.show_visible();
     info(state, id)
 }
@@ -133,6 +134,12 @@ pub fn on_process_event(state: &mut State, event: ProcessEvent) {
         ProcessEventKind::Stderr(chunk) => app.stderr_mut().push(&chunk),
         ProcessEventKind::Exited(status) => {
             tracing::info!(id = %event.app, ?status, "app exited");
+            // The leader was reaped. Keep its run and the escalation timer alive
+            // until the remaining children have had their grace period.
+            if matches!(app.stop, StopState::Terminating) && process::group_exists(app.pid()) {
+                app.stop = StopState::LeaderExited(status);
+                return;
+            }
             let waiters = app.exited(status);
             finish_waiters(state, event.app, waiters);
             forget_if_exited(state, event.app);
@@ -140,11 +147,21 @@ pub fn on_process_event(state: &mut State, event: ProcessEvent) {
     }
 }
 
-/// Sends SIGTERM to every running app. Used when the compositor shuts down.
+/// The loop has stopped, so its escalation timers can no longer fire.
 pub fn terminate_all(state: &State) {
-    for app in state.apps.running() {
-        process::signal(app.pid(), Signal::TERM);
+    let groups = state.apps.running().filter_map(active_group).collect();
+    process::terminate_groups(groups, KILL_GRACE);
+}
+
+fn active_group(app: &App) -> Option<u32> {
+    let pid = app.pid();
+    // A reaped leader's pid cannot be reused until its old group is gone.
+    if matches!(app.stop, StopState::LeaderExited(_))
+        && std::path::Path::new(&format!("/proc/{pid}")).exists()
+    {
+        return None;
     }
+    process::group_exists(pid).then_some(pid)
 }
 
 /// Queues `waiter` until the app has exited, stopping it first if it is running.
@@ -158,27 +175,42 @@ fn stop_then(state: &mut State, id: AppId, waiter: ExitWaiter) {
         return;
     }
     app.wait_for_exit(waiter);
+    if !matches!(app.stop, StopState::Running) {
+        return;
+    }
+    app.stop = StopState::Terminating;
     let (pid, run) = (app.pid(), app.run());
     process::signal(pid, Signal::TERM);
 
-    let escalate = Timer::from_duration(KILL_GRACE);
-    let inserted = state
-        .loop_handle
-        .insert_source(escalate, move |_, (), data| {
-            let still_running = data
-                .state
-                .apps
-                .get(id)
-                .is_some_and(|app| app.run() == run && app.is_running());
-            if still_running {
-                tracing::warn!(%id, "app ignored SIGTERM, sending SIGKILL");
-                process::signal(pid, Signal::KILL);
-            }
-            TimeoutAction::Drop
-        });
+    let timer = Timer::from_duration(KILL_GRACE);
+    let inserted = state.loop_handle.insert_source(timer, move |_, (), data| {
+        if !data.stopping {
+            escalate(&mut data.state, id, run);
+        }
+        TimeoutAction::Drop
+    });
     if let Err(err) = inserted {
         tracing::warn!(%err, "could not schedule SIGKILL; sending it now");
+        escalate(state, id, run);
+    }
+}
+
+fn escalate(state: &mut State, id: AppId, run: u32) {
+    let Some(app) = state.apps.get_mut(id) else {
+        return;
+    };
+    if app.run() != run || !app.is_running() {
+        return;
+    }
+    if let Some(pid) = active_group(app) {
+        tracing::warn!(%id, "app process group ignored SIGTERM, sending SIGKILL");
         process::signal(pid, Signal::KILL);
+    }
+    let stop = std::mem::replace(&mut app.stop, StopState::Escalated);
+    if let StopState::LeaderExited(status) = stop {
+        let waiters = app.exited(status);
+        finish_waiters(state, id, waiters);
+        forget_if_exited(state, id);
     }
 }
 
@@ -217,9 +249,12 @@ fn respawn(state: &mut State, id: AppId) -> Result<AppInfo, CommandError> {
         reason: err.to_string(),
     })?;
     app.restarted(pid);
+    let background = app.is_background();
     state.apps.record_restart(id);
-    state.arriving = Some(id);
-    state.sync_output_resolution();
+    if !background {
+        state.arriving = Some(id);
+        state.sync_output_resolution();
+    }
     tracing::info!(%id, pid, "restarted app");
     info(state, id)
 }

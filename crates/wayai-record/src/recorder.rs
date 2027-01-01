@@ -6,12 +6,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 use wayai_core::{Command, CommandSink, RecordingName, Resolution, Screenshot, request};
 
-use crate::encode;
 use crate::error::RecordError;
 use crate::session::Session;
 use crate::timeline::{
     AutoStopped, RecordingMeta, RecordingSummary, TimelineEvent, ToolCallRecord,
 };
+use crate::{PendingCall, encode};
 
 /// How often the screen is captured while recording; only changed frames are kept.
 const FRAME_INTERVAL: Duration = Duration::from_millis(200);
@@ -69,7 +69,14 @@ impl Recorder {
             return Err(RecordError::AlreadyRecording(session.name().clone()));
         }
         let dir = self.root.join(name.as_str());
-        if dir.exists() {
+        std::fs::create_dir_all(&self.root).map_err(|source| RecordError::Io {
+            path: self.root.clone(),
+            source,
+        })?;
+        if let Err(source) = std::fs::create_dir(&dir) {
+            if source.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(RecordError::Io { path: dir, source });
+            }
             return Err(RecordError::Exists {
                 name,
                 dir: self.root.clone(),
@@ -82,6 +89,7 @@ impl Recorder {
             screen: screen.to_string(),
             apps_at_start,
             duration_ms: None,
+            event_count: None,
         };
         let run_id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let cancel = CancellationToken::new();
@@ -120,7 +128,54 @@ impl Recorder {
         lock_auto(&self.auto_stopped).take()
     }
 
-    /// Logs a tool call to the recording in progress, if any.
+    /// Reserve a position before dispatch, including for viewer-initiated actions.
+    #[must_use]
+    pub fn begin_call(&self, tool: &str, args: serde_json::Value) -> Option<PendingCall> {
+        let mut active = self.lock();
+        let session = active.as_mut()?;
+        let started = Instant::now();
+        let sequence = session.reserve(TimelineEvent::ToolCall {
+            t_ms: session.ms_at(started),
+            duration_ms: 0,
+            tool: tool.to_owned(),
+            args,
+            ok: false,
+            result: "Recording stopped before call completed".to_owned(),
+            checkpoint: None,
+        });
+        Some(PendingCall {
+            recorder: self.clone(),
+            run: session.run_id(),
+            sequence,
+            started,
+            finished: false,
+        })
+    }
+
+    pub(crate) fn complete_call(
+        &self,
+        call: &PendingCall,
+        ok: bool,
+        output: &str,
+        png: Option<&[u8]>,
+    ) {
+        self.with_session(|session| {
+            if session.run_id() != call.run {
+                return Ok(());
+            }
+            let path = png.and_then(|bytes| {
+                session
+                    .write_checkpoint(bytes)
+                    .inspect_err(|err| tracing::warn!(%err, "could not save checkpoint"))
+                    .ok()
+            });
+            session.complete(call.sequence, |event| {
+                call.update(event, ok, shorten(output), path);
+            })
+        });
+    }
+
+    /// Logs an already completed tool call.
     pub fn log_tool_call(&self, call: ToolCallRecord) {
         self.with_session(|session| {
             let event = TimelineEvent::ToolCall {
@@ -132,7 +187,7 @@ impl Recorder {
                 result: shorten(&call.result),
                 checkpoint: call.checkpoint,
             };
-            session.append_event(&event)
+            session.append_event(event)
         });
     }
 
@@ -145,7 +200,7 @@ impl Recorder {
                 marks,
                 comments,
             };
-            session.append_event(&event)
+            session.append_event(event)
         });
     }
 
@@ -155,7 +210,7 @@ impl Recorder {
             let event = TimelineEvent::PersonDrove {
                 t_ms: session.ms_at(Instant::now()),
             };
-            session.append_event(&event)
+            session.append_event(event)
         });
     }
 
@@ -205,6 +260,7 @@ async fn capture(
 ) {
     let mut previous: Option<Screenshot> = None;
     let mut ticker = tokio::time::interval(FRAME_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let deadline = max_duration.map(|limit| tokio::time::Instant::now() + limit);
     loop {
         tokio::select! {
@@ -222,7 +278,7 @@ async fn capture(
             continue;
         }
         match encode::jpeg(&shot) {
-            Ok(jpeg) => write_frame(&active, &cancel, &jpeg),
+            Ok(jpeg) => write_frame(&active, run_id, &jpeg),
             Err(err) => tracing::warn!(%err, "could not encode a recording frame"),
         }
         previous = Some(shot);
@@ -243,14 +299,12 @@ fn auto_stop(
     run_id: u64,
     max_duration: Option<Duration>,
 ) {
-    let session = {
-        let mut guard = lock(active);
-        if guard.as_ref().is_none_or(|s| s.run_id() != run_id) {
-            return;
-        }
-        guard.take()
-    };
-    let Some(session) = session else {
+    // Publish the summary before a new recording can clear it.
+    let mut guard = lock(active);
+    if guard.as_ref().is_none_or(|s| s.run_id() != run_id) {
+        return;
+    }
+    let Some(session) = guard.take() else {
         return;
     };
     let limit = max_duration.unwrap_or_default();
@@ -267,13 +321,13 @@ fn auto_stop(
     }
 }
 
-/// Writes a frame into the session `cancel` belongs to, unless it has stopped.
-fn write_frame(active: &Mutex<Option<Session>>, cancel: &CancellationToken, jpeg: &[u8]) {
+/// A stopped capture task can finish encoding after the next recording starts.
+fn write_frame(active: &Mutex<Option<Session>>, run_id: u64, jpeg: &[u8]) {
     let mut active = lock(active);
     let Some(session) = active.as_mut() else {
         return;
     };
-    if cancel.is_cancelled() || session.is_cancelled() {
+    if session.run_id() != run_id {
         return;
     }
     if let Err(err) = session.write_frame(jpeg) {
@@ -302,6 +356,77 @@ mod tests {
 
     fn name(name: &str) -> RecordingName {
         RecordingName::new(name).unwrap()
+    }
+
+    #[tokio::test]
+    async fn concurrent_calls_keep_dispatch_order_and_cannot_leak_into_the_next_run() {
+        let root = temp_root("concurrency");
+        let recorder = Recorder::new(&root);
+        let start = |id| {
+            recorder
+                .start(
+                    name(id),
+                    Arc::new(StillScreen),
+                    Resolution::new(8, 6).unwrap(),
+                    Vec::new(),
+                    None,
+                )
+                .unwrap()
+        };
+        let first = start("first");
+        let a = recorder.begin_call("a", serde_json::Value::Null).unwrap();
+        let b = recorder.begin_call("b", serde_json::Value::Null).unwrap();
+        recorder.log_person_drove();
+        b.finish(true, "second", None);
+        a.finish(true, "first", None);
+        let late = recorder
+            .begin_call("late", serde_json::Value::Null)
+            .unwrap();
+        recorder.stop().unwrap();
+        start("next");
+        late.finish(true, "late", Some(b"png"));
+        assert_eq!(recorder.stop().unwrap().events, 0);
+        let raw = std::fs::read_to_string(first.join("events.jsonl")).unwrap();
+        let events: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events[0]["tool"], "a");
+        assert_eq!(events[1]["tool"], "b");
+        assert_eq!(events[2]["kind"], "person_drove");
+        assert_eq!(events[3]["ok"], false);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_recordings_allow_playback_but_replay_requires_finalization() {
+        let root = temp_root("live-replay");
+        let recorder = Recorder::new(&root);
+        let id = name("live");
+        let dir = recorder
+            .start(
+                id.clone(),
+                Arc::new(StillScreen),
+                Resolution::new(8, 6).unwrap(),
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        recorder.log_person_drove();
+        assert_eq!(crate::load(&root, &id).unwrap().events.len(), 1);
+        assert!(matches!(
+            crate::load_for_replay(&root, &id),
+            Err(RecordError::Unfinished(_))
+        ));
+        recorder.stop().unwrap();
+        assert_eq!(crate::load_for_replay(&root, &id).unwrap().events.len(), 1);
+
+        // A complete recording from before event counts were stored still replays.
+        let mut meta = crate::metadata(&root, &id).unwrap();
+        meta.event_count = None;
+        std::fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        assert_eq!(crate::load_for_replay(&root, &id).unwrap().events.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

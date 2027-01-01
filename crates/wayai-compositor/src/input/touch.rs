@@ -7,10 +7,9 @@ use std::time::Duration;
 
 use smithay::backend::input::TouchSlot;
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
-use wayai_core::{CommandError, FingerPath, Reply, ScreenPoint, TouchGesture};
+use wayai_core::{CommandError, FingerPath, ScreenPoint, TouchGesture};
 
 use super::surface_at::surface_under;
 use crate::state::State;
@@ -30,15 +29,13 @@ struct Playing {
     steps: VecDeque<Step>,
     focus: Vec<Option<(WlSurface, Point<f64, Logical>)>>,
     pause: Duration,
-    reply: Reply<()>,
 }
 
-/// Plays `gesture` and answers `reply` once every finger has lifted. Points outside the
+/// Plays `gesture` until every finger has lifted. Points outside the
 /// output are rejected before anything touches.
-pub fn perform(state: &mut State, gesture: &TouchGesture, reply: Reply<()>) {
+pub fn perform(state: &mut State, gesture: &TouchGesture) {
     if let Err(err) = check_points(state, gesture.fingers()) {
-        // The requester may have given up waiting.
-        drop(reply.send(Err(err)));
+        super::complete(state, Err(err));
         return;
     }
     let frames = u32::try_from(gesture.duration().as_millis() / FRAME.as_millis())
@@ -55,7 +52,6 @@ pub fn perform(state: &mut State, gesture: &TouchGesture, reply: Reply<()>) {
         steps,
         focus: Vec::new(),
         pause: gesture.duration() / frames,
-        reply,
     };
     run(state, playing);
 }
@@ -63,28 +59,15 @@ pub fn perform(state: &mut State, gesture: &TouchGesture, reply: Reply<()>) {
 /// Plays one step, then the rest after a pause.
 fn run(state: &mut State, mut playing: Playing) {
     let Some(step) = playing.steps.pop_front() else {
-        let _ = playing.reply.send(Ok(()));
+        super::complete(state, Ok(()));
         return;
     };
     apply(state, &step, &mut playing.focus);
     if playing.steps.is_empty() {
-        let _ = playing.reply.send(Ok(()));
+        super::complete(state, Ok(()));
         return;
     }
-    let pause = playing.pause;
-    let mut rest = Some(playing);
-    let inserted =
-        state
-            .loop_handle
-            .insert_source(Timer::from_duration(pause), move |_, (), data| {
-                if let Some(playing) = rest.take() {
-                    run(&mut data.state, playing);
-                }
-                TimeoutAction::Drop
-            });
-    if let Err(err) = inserted {
-        tracing::error!(%err, "could not schedule the rest of a touch gesture");
-    }
+    super::later(state, playing.pause, move |state| run(state, playing));
 }
 
 fn apply(
@@ -95,6 +78,7 @@ fn apply(
     let touch = state.touch.clone();
     match step {
         Step::Down(points) => {
+            state.input.touching = true;
             *focus = points
                 .iter()
                 .map(|&point| surface_under(state, point))
@@ -120,6 +104,7 @@ fn apply(
             }
         }
         Step::Up => {
+            state.input.touching = false;
             for slot in 0..focus.len() {
                 let event = UpEvent {
                     slot: slot_of(slot),

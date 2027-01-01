@@ -7,9 +7,9 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use smithay::reexports::calloop::channel::Sender;
 use wayai_core::{AppId, AppStatus, LaunchSpec};
 
@@ -90,6 +90,31 @@ pub fn signal(pid: u32, sig: Signal) {
     };
     if let Err(err) = kill_process_group(pid, sig) {
         tracing::debug!(%err, ?pid, "could not signal process group");
+    }
+}
+
+pub fn group_exists(pid: u32) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .is_some_and(|group| test_kill_process_group(group).is_ok())
+}
+
+/// Give all groups the same grace period in parallel before forcing survivors out.
+pub fn terminate_groups(mut groups: Vec<u32>, grace: Duration) {
+    for &pid in &groups {
+        signal(pid, Signal::TERM);
+    }
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        groups.retain(|&pid| group_exists(pid));
+        if groups.is_empty() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    for pid in groups {
+        signal(pid, Signal::KILL);
     }
 }
 

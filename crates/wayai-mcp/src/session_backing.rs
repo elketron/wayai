@@ -1,5 +1,6 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use tokio::sync::OnceCell;
 use wayai_core::{SessionError, SessionId};
 use wayai_sessions::{SessionLease, SessionRegistry};
 
@@ -16,7 +17,7 @@ pub(crate) enum SessionBacking {
         finder: TextFinder,
         /// Populated on MCP `initialize` and released when the last clone for this MCP
         /// connection drops.
-        lease: Arc<Mutex<Option<SessionLease>>>,
+        lease: Arc<OnceCell<SessionLease>>,
     },
 }
 
@@ -51,17 +52,12 @@ impl SessionBacking {
         else {
             return Ok(None);
         };
-        if let Some(existing) = lease
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            return Ok(Some(existing.session().id().clone()));
-        }
-        let opened = registry.open(name, client).await?;
-        let id = opened.session().id().clone();
-        *lease.lock().unwrap_or_else(PoisonError::into_inner) = Some(opened);
-        Ok(Some(id))
+        // A transport may dispatch several first calls concurrently. Only the
+        // winning initializer may open a session; failed opens can be retried.
+        let opened = lease
+            .get_or_try_init(|| registry.open(name, client))
+            .await?;
+        Ok(Some(opened.session().id().clone()))
     }
 
     /// Returns the active session's [`Shared`] handles and records activity.
@@ -78,8 +74,7 @@ impl SessionBacking {
             };
             return Ok(shared.clone());
         };
-        let guard = lease.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(active) = guard.as_ref() else {
+        let Some(active) = lease.get() else {
             return Err("MCP session is not initialized; reconnect to start a session".to_owned());
         };
         let session = active.session();

@@ -1,11 +1,12 @@
 use crate::raster::{self, Canvas};
 use crate::{Annotation, Region, Resolution, Scale, ScreenshotError};
+use std::sync::Arc;
 
 /// The output's pixels as tightly packed RGBA, row by row from the top-left corner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screenshot {
     resolution: Resolution,
-    rgba: Vec<u8>,
+    rgba: Arc<Vec<u8>>,
 }
 
 impl Screenshot {
@@ -24,7 +25,10 @@ impl Screenshot {
                 actual: rgba.len(),
             });
         }
-        Ok(Self { resolution, rgba })
+        Ok(Self {
+            resolution,
+            rgba: Arc::new(rgba),
+        })
     }
 
     #[must_use]
@@ -73,6 +77,9 @@ impl Screenshot {
     /// The screenshot shrunk by `scale`, averaging the pixels each output pixel covers.
     #[must_use]
     pub fn downscale(&self, scale: Scale) -> Self {
+        if scale == Scale::FULL {
+            return self.clone();
+        }
         let size = scale.apply(self.resolution);
         let mut rgba = Vec::with_capacity(Self::byte_len(size));
         for y in 0..size.height() {
@@ -84,14 +91,17 @@ impl Screenshot {
         }
         Self {
             resolution: size,
-            rgba,
+            rgba: Arc::new(rgba),
         }
     }
 
     /// A copy with `annotations` drawn over it.
     #[must_use]
     pub fn annotated(&self, annotations: &[Annotation]) -> Self {
-        let mut rgba = self.rgba.clone();
+        if annotations.is_empty() {
+            return self.clone();
+        }
+        let mut rgba = self.rgba.as_ref().clone();
         let mut canvas = Canvas {
             rgba: &mut rgba,
             resolution: self.resolution,
@@ -99,13 +109,28 @@ impl Screenshot {
         raster::draw(&mut canvas, annotations);
         Self {
             resolution: self.resolution,
-            rgba,
+            rgba: Arc::new(rgba),
         }
+    }
+
+    /// Composite the cursor onto the same immutable pixels used for checkpoints.
+    #[must_use]
+    pub fn with_cursor(&self, tip: crate::ScreenPoint) -> Self {
+        let mut image = self.clone();
+        crate::cursor::draw(
+            Arc::make_mut(&mut image.rgba).as_mut_slice(),
+            self.resolution,
+            tip,
+        );
+        image
     }
 
     /// How many pixels differ from `other`, or `None` if the sizes differ.
     #[must_use]
     pub fn changed_pixels(&self, other: &Self) -> Option<usize> {
+        if Arc::ptr_eq(&self.rgba, &other.rgba) {
+            return Some(0);
+        }
         if self.resolution != other.resolution {
             return None;
         }

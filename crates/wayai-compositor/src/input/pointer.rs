@@ -9,9 +9,8 @@ use std::time::Duration;
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
-use wayai_core::{CommandError, InputAction, MouseButton, Reply, ScreenPoint};
+use wayai_core::{CommandError, InputAction, MouseButton, ScreenPoint};
 
 use super::surface_at::surface_under;
 use crate::state::State;
@@ -36,13 +35,12 @@ enum Step {
     Scroll { dx: i32, dy: i32 },
 }
 
-/// Plays out a pointer action and answers `reply` once it is done. Points outside the
+/// Plays out a pointer action. Points outside the
 /// output are rejected before anything moves.
-pub fn perform(state: &mut State, action: &InputAction, reply: Reply<()>) {
+pub fn perform(state: &mut State, action: &InputAction) {
     match plan(state, action) {
-        Ok(steps) => run(state, steps, reply),
-        // The requester may have given up waiting.
-        Err(err) => drop(reply.send(Err(err))),
+        Ok(steps) => run(state, steps),
+        Err(err) => super::complete(state, Err(err)),
     }
 }
 
@@ -77,38 +75,25 @@ fn plan(state: &State, action: &InputAction) -> Result<VecDeque<Step>, CommandEr
 }
 
 /// Runs steps until a motion step, then continues after [`STEP_GAP`].
-fn run(state: &mut State, mut steps: VecDeque<Step>, reply: Reply<()>) {
+fn run(state: &mut State, mut steps: VecDeque<Step>) {
     while let Some(step) = steps.pop_front() {
         let paced = matches!(step, Step::Motion(_));
         apply(state, &step);
         if paced && !steps.is_empty() {
-            run_later(state, steps, reply);
+            super::later(state, STEP_GAP, move |state| run(state, steps));
             return;
         }
     }
-    let _ = reply.send(Ok(()));
-}
-
-fn run_later(state: &mut State, steps: VecDeque<Step>, reply: Reply<()>) {
-    let mut rest = Some((steps, reply));
-    let inserted =
-        state
-            .loop_handle
-            .insert_source(Timer::from_duration(STEP_GAP), move |_, (), data| {
-                if let Some((steps, reply)) = rest.take() {
-                    run(&mut data.state, steps, reply);
-                }
-                TimeoutAction::Drop
-            });
-    if let Err(err) = inserted {
-        tracing::error!(%err, "could not schedule the rest of a pointer action");
-    }
+    super::complete(state, Ok(()));
 }
 
 fn apply(state: &mut State, step: &Step) {
     match *step {
         Step::Motion(location) => motion(state, location),
-        Step::Button(button, button_state) => press(state, button, button_state),
+        Step::Button(button, button_state) => {
+            state.input.dragging = (button_state == ButtonState::Pressed).then_some(button);
+            press(state, button, button_state);
+        }
         Step::Scroll { dx, dy } => scroll(state, dx, dy),
     }
 }

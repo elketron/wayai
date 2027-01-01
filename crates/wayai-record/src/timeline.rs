@@ -11,6 +11,9 @@ pub struct RecordingMeta {
     pub apps_at_start: Vec<String>,
     /// Set when the recording is stopped.
     pub duration_ms: Option<u64>,
+    /// Detect missing whole lines on replay. Older recordings lack this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_count: Option<usize>,
 }
 
 /// One line of `frames.jsonl`: frame `index` was captured `t_ms` after the start.

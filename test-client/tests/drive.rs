@@ -301,10 +301,13 @@ async fn the_agent_waits_while_a_person_drives_and_is_told_once_afterwards() {
     until("Drive starts", || session.drive.is_driven()).await;
 
     let refused = call(&agent, "click", json!({"x": 5, "y": 5})).await;
+    let by_label = call(&agent, "click_text", json!({"text": "Save"})).await;
     let typed = call(&agent, "type_text", json!({"text": "hi"})).await;
     let tapped = call(&agent, "tap", json!({"x": 5, "y": 5})).await;
     let message = text_of(&refused);
     assert_eq!(refused.is_error, Some(true));
+    assert_eq!(by_label.is_error, Some(true));
+    assert_eq!(text_of(&by_label), message, "refuse before looking up text");
     assert_eq!(typed.is_error, Some(true));
     assert_eq!(tapped.is_error, Some(true));
     assert!(
@@ -410,6 +413,49 @@ fn launch_app(session: &Session) -> wayai_core::AppId {
 
 fn screen_size(session: &Session) -> Resolution {
     support::screenshot(session.compositor.handle()).resolution()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_applied_viewer_resizes_reach_the_recording() {
+    let session = Session::start(true).await;
+    let agent = session.agent().await;
+    let mut viewer = session.viewer().await;
+    call(&agent, "start_recording", json!({"name":"resizes"})).await;
+    call(
+        &agent,
+        "launch",
+        json!({"command":env!("CARGO_BIN_EXE_test-client")}),
+    )
+    .await;
+    call(&agent, "wait_until_settled", json!({})).await;
+    say(&mut viewer, json!({"t":"lock_size","locked":true})).await;
+    say(&mut viewer, json!({"t":"resize","width":800,"height":600})).await;
+    say(&mut viewer, json!({"t":"lock_size","locked":false})).await;
+    say(&mut viewer, json!({"t":"resize","width":420,"height":840})).await;
+    until("portrait applied", || screen_size(&session).height() == 840).await;
+    call(&agent, "wait_until_settled", json!({})).await;
+    call(&agent, "screenshot", json!({})).await;
+    session.recorder.stop().unwrap();
+    let timeline = wayai_record::load(
+        session.recorder.root(),
+        &RecordingName::new("resizes").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        timeline
+            .events
+            .iter()
+            .filter(|e| matches!(e, TimelineEvent::ToolCall {tool,..} if tool=="set_resolution"))
+            .count(),
+        1
+    );
+    let replay = call(
+        &agent,
+        "replay",
+        json!({"name":"resizes","kill_running":true}),
+    )
+    .await;
+    assert_ne!(replay.is_error, Some(true), "{}", text_of(&replay));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

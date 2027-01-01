@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use smithay::reexports::calloop::channel::{self, Event, Sender};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction};
-use smithay::reexports::wayland_server::Display;
+use smithay::reexports::wayland_server::backend::DisconnectReason;
+use smithay::reexports::wayland_server::{BindError, Display};
 use smithay::wayland::socket::ListeningSocketSource;
 use wayai_core::Command;
 
@@ -48,8 +50,32 @@ pub fn run(config: &CompositorConfig, ready: &mpsc::Sender<Ready>) -> Result<(),
             }
         })
         .map_err(|err| CompositorError::EventLoop(err.to_string()));
+    data.stopping = true;
+    crate::input::cancel(&mut data.state, wayai_core::CommandError::CompositorStopped);
     apps::commands::terminate_all(&data.state);
+    xwayland::disconnect(&mut event_loop, &mut data);
+    disconnect_clients(&mut data);
     result
+}
+
+/// Run the Wayland object destructors even when shutdown beat the last client
+/// disconnect. Simply dropping the display can leave surfaces holding shared
+/// memory buffers. No new requests are read from a killed client.
+fn disconnect_clients(data: &mut LoopData) {
+    let backend = data.display.backend();
+    let handle = backend.handle();
+    let mut clients = Vec::new();
+    handle.with_all_clients(|id| clients.push(id));
+    for client in clients {
+        handle.kill_client(client.clone(), DisconnectReason::ConnectionClosed);
+        // The disconnected socket reports a broken pipe; dispatch runs cleanup.
+        let _ = backend.dispatch_single_client(&mut data.state, client);
+    }
+    // Smithay 0.7 selection devices can retain their seat after a client exits
+    // without releasing them. Detach the keymap and any remaining input grabs.
+    data.state.seat.remove_keyboard();
+    data.state.seat.remove_pointer();
+    data.state.seat.remove_touch();
 }
 
 /// Sends `err` to the spawner. A failed send means the spawner is gone, so there is no one
@@ -94,7 +120,29 @@ fn setup(
     }
 
     tracing::info!(socket = ?socket_name, resolution = %config.resolution, "compositor ready");
-    Ok((LoopData { state, display }, sender, socket_name))
+    let data = LoopData {
+        state,
+        display,
+        wm_socket: None,
+        stopping: false,
+    };
+    Ok((data, sender, socket_name))
+}
+
+/// Smithay's `new_auto` shares wayland-1 through wayland-32 with the desktop and
+/// every other server. Give each compositor its own name, even after a session closes.
+fn session_socket() -> Result<ListeningSocketSource, BindError> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let pid = std::process::id();
+    // A caller can also bind an explicit name. Skip collisions, but propagate I/O errors.
+    for _ in 0..32 {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        match ListeningSocketSource::with_name(&format!("wayai-{pid}-{sequence}")) {
+            Err(BindError::AlreadyInUse) => {}
+            result => return result,
+        }
+    }
+    Err(BindError::AlreadyInUse)
 }
 
 fn insert_socket(
@@ -103,7 +151,7 @@ fn insert_socket(
 ) -> Result<OsString, CompositorError> {
     let source = match name {
         Some(name) => ListeningSocketSource::with_name(name)?,
-        None => ListeningSocketSource::new_auto()?,
+        None => session_socket()?,
     };
     let socket_name = source.socket_name().to_owned();
     handle
@@ -146,7 +194,8 @@ fn insert_commands(
     let (sender, commands) = channel::channel();
     handle
         .insert_source(commands, |event, (), data| match event {
-            Event::Msg(command) => data.state.handle_command(command),
+            Event::Msg(command) if !data.stopping => data.state.handle_command(command),
+            Event::Msg(_) => {}
             Event::Closed => data.state.stop(),
         })
         .map_err(|err| CompositorError::EventLoop(err.to_string()))?;
@@ -159,7 +208,9 @@ fn insert_process_events(
     let (sender, events) = channel::channel();
     handle
         .insert_source(events, |event, (), data| {
-            if let Event::Msg(event) = event {
+            if !data.stopping
+                && let Event::Msg(event) = event
+            {
                 apps::commands::on_process_event(&mut data.state, event);
             }
         })
@@ -175,4 +226,24 @@ fn insert_frame_timer(handle: &LoopHandle<'static, LoopData>) -> Result<(), Comp
         })
         .map_err(|err| CompositorError::EventLoop(err.to_string()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_sockets_do_not_exhaust_the_desktop_socket_range() {
+        let sockets: Vec<_> = (0..33).map(|_| session_socket().unwrap()).collect();
+        let names: std::collections::HashSet<_> = sockets
+            .iter()
+            .map(ListeningSocketSource::socket_name)
+            .collect();
+        assert_eq!(names.len(), sockets.len());
+        assert!(
+            names
+                .iter()
+                .all(|n| n.as_encoded_bytes().starts_with(b"wayai-"))
+        );
+    }
 }

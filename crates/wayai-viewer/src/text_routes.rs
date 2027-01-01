@@ -25,7 +25,7 @@ pub async fn boxes_for(state: &ViewerState, seq: u64) -> Response {
     let Some(frame) = state.feed.frame(seq) else {
         return (StatusCode::NOT_FOUND, "that frame is no longer kept").into_response();
     };
-    let runs = match ocr::read_screenshot(&frame, &state.ocr_lang).await {
+    let runs = match ocr::read_screenshot(&frame.image, &state.ocr_lang).await {
         Ok(runs) => runs,
         Err(err @ (FindError::OcrMissing | FindError::OcrLanguageMissing { .. })) => {
             return (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response();
@@ -45,7 +45,7 @@ pub async fn boxes_for(state: &ViewerState, seq: u64) -> Response {
             })
         })
         .collect();
-    let size = frame.resolution();
+    let size = frame.image.resolution();
     let body = Arc::new(json!({
         "seq": seq,
         "width": size.width(),

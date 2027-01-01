@@ -116,12 +116,22 @@ pub enum CommandError {
          `wait_until_settled` until they are done (screenshots still work)"
     )]
     PersonHasControls,
+    #[error("viewer input requires an active Drive session")]
+    DriveInactive,
+    #[error(
+        "the visible window or screen size changed during input; check the screen before continuing"
+    )]
+    ScreenChanged,
+    #[error("input interrupted by Drive; part of the gesture may have reached the app")]
+    InputInterrupted,
+    #[error("could not schedule input: {0}")]
+    InputSchedule(String),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AnnotationError {
     #[error(
-        "annotation batch {0} is not in the history (the last {max} are kept); call \
+        "annotation batch {0} is not in the history (up to {max} are kept); call \
          `annotations` with history to see the ids",
         max = crate::AnnotationStore::HISTORY
     )]

@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use tokio::time::{Duration, Instant};
 use wayai_core::{
-    Command, CommandSink, DriveControl, DriveSession, PersonInput, RuntimeResolution, request,
+    AppId, Command, CommandSink, DriveControl, DriveSession, PersonInput, RuntimeResolution,
+    request,
 };
 use wayai_record::Recorder;
 
@@ -50,22 +51,15 @@ impl DriveConnection {
     }
 
     /// Handles one text message from the page.
-    pub async fn handle(&mut self, text: &str) {
-        let message = match DriveMessage::parse(text) {
-            Ok(message) => message,
-            Err(err) => {
-                tracing::debug!(%err, "ignored a viewer message");
-                return;
+    pub async fn handle(&mut self, message: &DriveMessage) {
+        match *message {
+            DriveMessage::LockSize { locked } => {
+                self.control.lock_size(locked, self.driving());
             }
-        };
-        match message {
-            DriveMessage::Drive { on: true } => self.begin(),
+            DriveMessage::Drive { on: true } => self.begin().await,
             DriveMessage::Drive { on: false } => self.finish().await,
             DriveMessage::Release => self.release_all().await,
-            DriveMessage::Resize { width, height } => {
-                self.resize(RuntimeResolution::clamped(width, height)).await;
-            }
-            other => self.input(&other).await,
+            _ => self.input(message).await,
         }
     }
 
@@ -87,43 +81,74 @@ impl DriveConnection {
         tracing::info!("a viewer stopped driving");
     }
 
-    fn begin(&mut self) {
+    pub fn driving(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn size_locked(&self) -> bool {
+        self.control.size_locked()
+    }
+
+    async fn begin(&mut self) {
         if self.session.is_some() {
             return;
         }
-        self.session = self.control.start();
+        self.session = request(self.sink.as_ref(), |reply| {
+            Command::BeginDrive(Arc::clone(&self.control), reply)
+        })
+        .await
+        .ok()
+        .flatten();
         if self.session.is_some() {
             tracing::info!("a viewer is driving; agent input is refused");
         } else {
-            tracing::warn!("a viewer asked to drive but Drive is disabled");
+            tracing::debug!("Drive is disabled or another viewer has the controls");
         }
     }
 
     /// Gives the visible app the size the page asked for, unless it has it already, and
     /// tells the agent once. Refused when Drive is disabled, like driving.
-    async fn resize(&self, size: RuntimeResolution) {
-        if !self.control.is_enabled() {
-            tracing::warn!(%size, "a viewer asked to resize the screen but Drive is disabled");
+    pub async fn resize(&self, size: RuntimeResolution, expected: Option<AppId>) {
+        if !self.control.can_resize(self.driving()) {
+            tracing::debug!(%size, "viewer cannot resize the screen");
             return;
         }
         let apps = request(self.sink.as_ref(), Command::ListApps).await;
-        let current = apps
+        let Some(current) = apps
             .ok()
             .and_then(|apps| apps.into_iter().find(|app| app.visible))
-            .map(|app| app.resolution);
-        if current == Some(size.get()) {
+        else {
+            return;
+        };
+        if current.resolution == size.get() || expected.is_some_and(|id| id != current.id) {
             return;
         }
-        let resized = request(self.sink.as_ref(), |reply| Command::SetResolution {
-            app: None,
+        let call = self.recorder.begin_call(
+            "set_resolution",
+            serde_json::json!({
+                "app": current.id.get(), "resolution": size.to_string()
+            }),
+        );
+        let resized = request(self.sink.as_ref(), |reply| Command::Fit {
+            app: current.id,
+            control: self.control.clone(),
+            driving: self.driving(),
             resolution: size,
             reply,
         })
         .await;
         match resized {
-            Ok(app) => {
+            Ok(Some(app)) => {
+                if let Some(call) = call {
+                    call.finish(true, "Resized from the viewer", None);
+                }
                 tracing::info!(%size, id = %app.id, "a viewer resized the screen");
                 self.control.note_resize(size.get());
+            }
+            Ok(None) => {
+                if let Some(call) = call {
+                    call.finish(false, "Screen or resize permission changed", None);
+                }
             }
             Err(err) => tracing::info!(%err, %size, "a viewer's resize was not applied"),
         }

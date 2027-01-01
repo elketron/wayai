@@ -1,4 +1,5 @@
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -15,6 +16,9 @@ use crate::state::State;
 pub struct LoopData {
     pub state: State,
     pub display: Display<State>,
+    /// A duplicate of the WM connection for waking Smithay's X11 event reader.
+    pub wm_socket: Option<UnixStream>,
+    pub stopping: bool,
 }
 
 // The X11 window manager runs as an event source, so it calls back into the loop's data.
@@ -22,6 +26,12 @@ pub struct LoopData {
 // with default bodies: a missing forward silently gets smithay's default.
 
 impl XwmHandler for LoopData {
+    fn disconnected(&mut self, _: XwmId) {
+        self.wm_socket = None;
+        self.state.x11_display = None;
+        self.state.x11_clients = None;
+    }
+
     fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm {
         self.state.xwm_state(xwm)
     }

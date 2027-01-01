@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wayai viewer</title>
+<style>
+{{CSS}}
+</style>
+</head>
+<body>
+<header>
+  <div class="identity">
+    <div id="sessionBar" class="tools" hidden>
+      <select id="sessionSelect" aria-label="Active session"></select>
+      <button id="closeSession" disabled title="Close this session and stop its apps">Close</button>
+    </div>
+    <span id="appTitle"></span>
+    <span class="connection"><span id="dot"></span><span id="status" role="status">connecting…</span></span>
+  </div>
+  <button id="toolsMenu" aria-expanded="false">Tools · Pen</button>
+  <div class="tools secondary" role="toolbar" aria-label="Annotation tools">
+    <button data-tool="pen" aria-pressed="true">Pen</button>
+    <button data-tool="arrow" aria-pressed="false">Arrow</button>
+    <button data-tool="box" aria-pressed="false" title="Drag a box, then type an optional comment">Box</button>
+    <button data-tool="highlight" aria-pressed="false">Highlight</button>
+    <button data-tool="comment" aria-pressed="false" title="Pin a comment or edit a box's comment">Comment</button>
+    <button data-tool="laser" aria-pressed="false">Laser</button>
+  </div>
+  <div class="tools">
+    <button class="secondary" id="undo" disabled>Undo</button>
+    <button class="secondary" id="clear" disabled>Clear</button>
+    <button id="send" disabled>Send to agent</button>
+  </div>
+<!--drive-->
+  <div class="tools">
+    <button id="drive" disabled class="switch" aria-pressed="false"
+      title="Take control of the app with your mouse and keyboard. This interrupts agent input.">Drive</button>
+  </div>
+  <div class="tools secondary resize" role="group" aria-label="Screen size">
+    <button id="fit"
+      title="Change the remote app's resolution to fit this window">Fit app</button>
+    <button id="autoFit" class="switch" aria-pressed="false"
+      title="Change the app's resolution whenever the available space changes">Auto-fit</button>
+    <button id="lockSize" class="switch" aria-pressed="false"
+      title="Prevent all viewers from resizing the app in this session">Lock size</button>
+  </div>
+<!--/drive-->
+  <div class="tools secondary">
+    <button id="textToggle" class="switch" aria-pressed="false"
+      title="Outline the text OCR reads on screen (only in this page)">Text boxes</button>
+  </div>
+  <a class="nav secondary" id="recordings">Recordings</a>
+<!--drive-->
+  <div id="driveBanner" role="status" hidden></div>
+<!--/drive-->
+</header>
+<main>
+<div id="empty" hidden>
+  <h2>No active sessions</h2>
+  <p>Connect an MCP client to <code>/mcp</code> (or <code>/mcp?session=NAME</code>) to start a Wayland compositor.</p>
+</div>
+<div id="viewport"><div id="stage">
+  <img id="screen" alt="wayai screen">
+  <div id="textboxes" aria-hidden="true"></div>
+  <canvas id="overlay"></canvas>
+  <input id="boxNote" hidden aria-label="Box comment" placeholder="Optional comment · Enter to save">
+</div></div>
+<aside id="notes" hidden aria-live="polite"><h2>Sent to the agent</h2><div id="batches"></div></aside>
+</main>
+<script>
+{{JS}}
+</script>
+</body>
+</html>

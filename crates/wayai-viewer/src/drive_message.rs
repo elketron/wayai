@@ -1,16 +1,19 @@
 //! What the viewer page sends over the WebSocket while a person drives, as JSON text
 //! messages tagged by `t`:
 //!
-//! - `{"t":"drive","on":true}` turns Drive on or off for this connection.
+//! - `{"t":"drive","on":true}` requests exclusive Drive. The server replies with the
+//!   same message and the granted state. Send `on:false` to release it.
+//! - `{"t":"pin","frame":42}` holds a frame while editing marks; zero unpins it.
+//! - `{"t":"lock_size","locked":true}` prevents viewer resizes until unlocked.
 //! - `{"t":"move","x":10,"y":20}`: the pointer is at that output pixel.
 //! - `{"t":"button","button":"left","down":true}`: `left`, `middle` or `right`.
 //! - `{"t":"wheel","dx":0,"dy":1}`: wheel steps, positive `dy` scrolls down.
 //! - `{"t":"key","code":"KeyA","down":true}`: a browser `KeyboardEvent.code`.
 //! - `{"t":"release"}`: release every key and button this connection holds.
-//! - `{"t":"resize","width":1920,"height":1080}`: give the visible app this screen size, in
-//!   device pixels (the page's Fit). Not input: it needs the right to drive (no `--no-drive`)
-//!   but not Drive mode. The size is rounded down to even sides and kept within
-//!   [`wayai_core::RuntimeResolution`]'s bounds.
+//! - `{"t":"resize","frame":42,"width":1920,"height":1080}`: fit the app shown in that
+//!   frame if it is still visible and the size is unlocked. Only the driver may resize
+//!   while driving. Sizes use even device pixels within [`wayai_core::RuntimeResolution`]'s
+//!   bounds. `--no-drive` disables viewer resizing.
 
 use serde::Deserialize;
 use wayai_core::{MouseButton, PersonInput, ScreenPoint};
@@ -23,13 +26,39 @@ const MAX_WHEEL_STEPS: i32 = 20;
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum DriveMessage {
-    Drive { on: bool },
-    Move { x: u32, y: u32 },
-    Button { button: ButtonName, down: bool },
-    Wheel { dx: i32, dy: i32 },
-    Key { code: String, down: bool },
+    /// Keep a frozen frame available to the annotation endpoint; zero releases it.
+    Pin {
+        frame: u64,
+    },
+    LockSize {
+        locked: bool,
+    },
+    Drive {
+        on: bool,
+    },
+    Move {
+        x: u32,
+        y: u32,
+    },
+    Button {
+        button: ButtonName,
+        down: bool,
+    },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
+    Key {
+        code: String,
+        down: bool,
+    },
     Release,
-    Resize { width: u32, height: u32 },
+    Resize {
+        width: u32,
+        height: u32,
+        /// Older embedded viewers omit this and target the visible app.
+        frame: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -69,7 +98,11 @@ impl DriveMessage {
                 key: browser_key::physical_key(code)?,
                 pressed: *down,
             }),
-            Self::Drive { .. } | Self::Release | Self::Resize { .. } => None,
+            Self::LockSize { .. }
+            | Self::Pin { .. }
+            | Self::Drive { .. }
+            | Self::Release
+            | Self::Resize { .. } => None,
         }
     }
 }
@@ -105,7 +138,8 @@ mod tests {
             DriveMessage::parse(r#"{"t":"resize","width":1876,"height":1222}"#).unwrap(),
             DriveMessage::Resize {
                 width: 1876,
-                height: 1222
+                height: 1222,
+                frame: None
             }
         );
         assert_eq!(

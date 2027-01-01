@@ -1,18 +1,15 @@
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::element::Kind;
-use smithay::backend::renderer::element::memory::{
-    MemoryRenderBuffer, MemoryRenderBufferRenderElement,
-};
+use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::{Bind, ExportMem, ImportAll, ImportMem, Offscreen, Texture};
 use smithay::desktop::space::render_output;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::utils::Rectangle;
 use wayai_core::{Resolution, Screenshot};
 
 use crate::error::RenderError;
-use crate::{cursor, geometry};
+use crate::geometry;
 
 /// Shown where no app covers the output.
 const CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -26,7 +23,7 @@ pub struct Canvas<R, B> {
     buffer: B,
     damage: OutputDamageTracker,
     resolution: Resolution,
-    cursor: MemoryRenderBuffer,
+    last: Option<Screenshot>,
 }
 
 impl<R, B> Canvas<R, B>
@@ -47,14 +44,7 @@ where
             buffer,
             damage: OutputDamageTracker::from_output(output),
             resolution,
-            cursor: MemoryRenderBuffer::from_slice(
-                &cursor::arrow_argb8888(),
-                Fourcc::Argb8888,
-                cursor::SIZE,
-                1,
-                Transform::Normal,
-                None,
-            ),
+            last: None,
         })
     }
 
@@ -69,51 +59,42 @@ where
             .create_buffer(FORMAT, geometry::buffer_size(resolution))
             .map_err(renderer_error)?;
         self.damage = OutputDamageTracker::from_output(output);
+        self.last = None;
         self.resolution = resolution;
         Ok(())
     }
 
-    /// Redraws the whole output and returns its pixels. The agent cursor is drawn with its
-    /// tip at `cursor`, if given.
+    /// Return the cursor-free pixels shared by all consumers.
     pub fn screenshot(
         &mut self,
         space: &Space<Window>,
         output: &Output,
-        cursor: Option<Point<f64, Logical>>,
     ) -> Result<Screenshot, RenderError> {
-        let cursor_elements = match cursor {
-            Some(location) => vec![
-                MemoryRenderBufferRenderElement::from_buffer(
-                    &mut self.renderer,
-                    location.to_physical(1.0),
-                    &self.cursor,
-                    None,
-                    None,
-                    None,
-                    Kind::Cursor,
-                )
-                .map_err(renderer_error)?,
-            ],
-            None => Vec::new(),
-        };
-
         let mut target = self
             .renderer
             .bind(&mut self.buffer)
             .map_err(renderer_error)?;
-        // Age 0 forces a full redraw, so the result never depends on earlier frames.
-        render_output(
+        // The same offscreen buffer is reused. Force a full draw on the first
+        // capture, after a resize, or if the last readback failed.
+        let last = self.last.take();
+        let rendered = render_output(
             output,
             &mut self.renderer,
             &mut target,
             1.0,
-            0,
+            usize::from(last.is_some()),
             [space],
-            &cursor_elements,
+            &[] as &[MemoryRenderBufferRenderElement<R>],
             &mut self.damage,
             CLEAR_COLOR,
         )
         .map_err(|err| RenderError::Compose(format!("{err:?}")))?;
+        if rendered.damage.is_none()
+            && let Some(last) = last
+        {
+            self.last = Some(last.clone());
+            return Ok(last);
+        }
 
         let region = Rectangle::from_size(geometry::buffer_size(self.resolution));
         let mapping = self
@@ -125,7 +106,9 @@ where
             .map_texture(&mapping)
             .map_err(renderer_error)?;
         let rgba = pack_rows(bytes, self.resolution);
-        Ok(Screenshot::new(self.resolution, rgba)?)
+        let shot = Screenshot::new(self.resolution, rgba)?;
+        self.last = Some(shot.clone());
+        Ok(shot)
     }
 }
 

@@ -51,8 +51,7 @@ pub struct ReplayReport {
     pub actions: usize,
     /// Screenshot checkpoints and assertions compared.
     pub checks: usize,
-    /// Recorded calls a replay does not repeat (screenshots without a checkpoint, lists,
-    /// logs, annotations).
+    /// Recorded calls a replay does not repeat (rejected actions, lists, logs, annotations).
     pub skipped: usize,
     pub failures: Vec<ReplayFailure>,
     /// Caveats about the recording itself.
@@ -134,6 +133,16 @@ pub async fn run(
             Some(path) => {
                 check_checkpoint(sink, root, name, path, &step, options, &mut report).await;
             }
+            None if *ok && tool == "screenshot" => {
+                report.checks += 1;
+                report.failures.push(ReplayFailure {
+                    step: step.number,
+                    t_ms: *t_ms,
+                    tool: tool.clone(),
+                    message: "Recorded screenshot has no checkpoint; record it again".to_owned(),
+                    image: None,
+                });
+            }
             None => repeat(server, sink, &step, &mut ids, &mut report).await,
         }
     }
@@ -148,7 +157,26 @@ async fn repeat(
     ids: &mut HashMap<u64, u64>,
     report: &mut ReplayReport,
 ) {
-    let args = remap_ids(step.tool, step.args.clone(), ids);
+    // Rejected mutations (e.g. a click blocked by Drive) never happened.
+    // Assertions always describe an expectation, even if it originally failed.
+    if !step.ok && step.tool != "assert_screen" {
+        report.skipped += 1;
+        return;
+    }
+    let args = match remap_ids(step, ids) {
+        Ok(args) => args,
+        Err(message) => {
+            report.skipped += 1;
+            report.failures.push(ReplayFailure {
+                step: step.number,
+                t_ms: step.t_ms,
+                tool: step.tool.to_owned(),
+                message,
+                image: None,
+            });
+            return;
+        }
+    };
     let Some(outcome) = server.replay_step(step.tool, args).await else {
         report.skipped += 1;
         return;
@@ -159,17 +187,22 @@ async fn repeat(
     } else {
         report.actions += 1;
     }
-    if step.tool == "launch"
+    if ok
+        && step.tool == "launch"
         && let (Some(recorded), Some(now)) = (app_id(step.result), app_id(&text))
     {
         ids.insert(recorded, now);
     }
-    if step.ok && !ok {
+    if !ok {
         report.failures.push(ReplayFailure {
             step: step.number,
             t_ms: step.t_ms,
             tool: step.tool.to_owned(),
-            message: format!("succeeded when recorded, fails now: {text}"),
+            message: if step.ok {
+                format!("succeeded when recorded, fails now: {text}")
+            } else {
+                text
+            },
             image,
         });
     }
@@ -246,26 +279,40 @@ fn load_checkpoint(root: &Path, name: &RecordingName, path: &str) -> Result<Gold
     })
 }
 
-/// `args` with a recorded app id (`id`, or `app` for `set_resolution`) replaced by the id
-/// the same app has now.
-fn remap_ids(tool: &str, mut args: Value, ids: &HashMap<u64, u64>) -> Value {
-    let key = match tool {
-        "kill" | "restart" | "switch_to" | "logs" | "frame_stats" => "id",
-        "set_resolution" => "app",
-        _ => return args,
+/// Recorded ids are local to the original session. Never use one directly: it
+/// could name a different app (including an exited app that `restart` can revive).
+fn remap_ids(step: &Step<'_>, ids: &HashMap<u64, u64>) -> Result<Value, String> {
+    let mut args = step.args.clone();
+    let (key, id) = match step.tool {
+        "kill" | "restart" | "switch_to" => ("id", args.get("id").and_then(Value::as_u64)),
+        // When the caller omitted `app`, the result identifies the resized app.
+        "set_resolution" if args.is_object() => (
+            "app",
+            args.get("app")
+                .and_then(Value::as_u64)
+                .or_else(|| app_id(step.result)),
+        ),
+        _ => return Ok(args),
     };
-    let Some(id) = args.get(key).and_then(Value::as_u64) else {
-        return args;
-    };
-    if let Some(now) = ids.get(&id) {
-        args[key] = Value::from(*now);
-    }
-    args
+    let id = id.ok_or_else(|| "missing app id in recording; record the action again".to_owned())?;
+    let now = ids.get(&id).ok_or_else(|| {
+        format!("no replayed launch for recorded app {id}; start recording before launching it")
+    })?;
+    args[key] = Value::from(*now);
+    Ok(args)
 }
 
-/// The `id` in a `launch` result.
+/// The `id` in an app result. `AppView` writes it first, so even results
+/// shortened in the middle of a long command line retain the mapping.
 fn app_id(output: &str) -> Option<u64> {
     let json = &output[output.find('{')?..];
+    if output.ends_with('…')
+        && let Some((first, _)) = json.split_once(',')
+        && let Ok(info) = serde_json::from_str::<Value>(&format!("{first}}}"))
+        && let Some(id) = info.get("id").and_then(Value::as_u64)
+    {
+        return Some(id);
+    }
     let info: Value = serde_json::Deserializer::from_str(json)
         .into_iter()
         .next()?

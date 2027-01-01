@@ -379,8 +379,9 @@ async fn replay(args: &Args, session: Session, name: &str) -> Result<ExitCode> {
         finder,
     } = session;
     let name = RecordingName::new(name)?;
-    let timeline = wayai_record::load(recorder.root(), &name)?;
-    let resolution: Resolution = timeline.meta.screen.parse()?;
+    let resolution: Resolution = wayai_record::metadata(recorder.root(), &name)?
+        .screen
+        .parse()?;
     let compositor = wayai_compositor::spawn(CompositorConfig {
         resolution,
         socket_name: None,

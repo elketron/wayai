@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
-use smithay::wayland::seat::WaylandFocus;
 use wayai_core::{AppId, CommandError, FrameStats};
 
 use crate::client_state::ClientState;
@@ -76,12 +75,6 @@ fn app_of_surface(state: &State, surface: &WlSurface, root: &WlSurface) -> Optio
     if let Some(data) = client.get_data::<ClientState>() {
         return data.app;
     }
-    let window = state.windows.find(root).or_else(|| {
-        state
-            .windows
-            .overlays()
-            .iter()
-            .find(|window| window.wl_surface().as_deref() == Some(root))
-    })?;
+    let window = state.windows.find(root)?;
     window_stack::app_of(window)
 }

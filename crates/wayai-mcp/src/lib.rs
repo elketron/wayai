@@ -11,6 +11,7 @@ mod golden_store;
 mod image;
 mod lookup;
 mod params;
+mod record_call;
 mod replay;
 mod serve;
 mod server;

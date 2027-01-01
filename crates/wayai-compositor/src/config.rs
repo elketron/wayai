@@ -6,7 +6,7 @@ use wayai_core::Resolution;
 pub struct CompositorConfig {
     /// Size of the virtual output.
     pub resolution: Resolution,
-    /// Wayland socket name inside `XDG_RUNTIME_DIR`. `None` picks a free `wayland-N`.
+    /// Wayland socket name inside `XDG_RUNTIME_DIR`. `None` picks a unique `wayai-PID-N`.
     pub socket_name: Option<String>,
     /// Start Xwayland so X11 apps can run. If it cannot start, wayai runs Wayland-only.
     pub xwayland: bool,

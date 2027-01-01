@@ -10,6 +10,10 @@ pub enum RecordError {
     AlreadyRecording(RecordingName),
     #[error("not recording; start_recording first")]
     NotRecording,
+    #[error(
+        "recording {0} is unfinished; stop it in the recording session or choose a completed recording"
+    )]
+    Unfinished(RecordingName),
     #[error("a recording named {name:?} already exists in {}; pick another name", dir.display())]
     Exists { name: RecordingName, dir: PathBuf },
     #[error("no recording named {name:?} in {}; list_recordings shows them", dir.display())]

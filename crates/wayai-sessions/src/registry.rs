@@ -167,11 +167,19 @@ impl SessionRegistry {
 
     /// Called when a [`SessionLease`] drops.
     pub(crate) fn release(&self, session: &Arc<Session>) {
+        let mut sessions = self.lock_sessions();
         if !session.detach() {
             tracing::debug!(session = %session.id(), "client detached from named session");
             return;
         }
-        let removed = self.lock_sessions().remove(session.id());
+        if !sessions
+            .get(session.id())
+            .is_some_and(|live| Arc::ptr_eq(live, session))
+        {
+            return;
+        }
+        let removed = sessions.remove(session.id());
+        drop(sessions);
         let Some(removed) = removed else {
             return;
         };
@@ -208,7 +216,8 @@ impl SessionRegistry {
     }
 
     fn attach_existing(&self, id: &SessionId, client: Option<String>) -> Option<Arc<Session>> {
-        let session = self.lock_sessions().get(id).cloned()?;
+        let sessions = self.lock_sessions();
+        let session = sessions.get(id).cloned()?;
         if session.is_closed() {
             return None;
         }

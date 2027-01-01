@@ -41,6 +41,41 @@ fn a_tap_touches_down_and_lifts_at_the_point() {
 }
 
 #[test]
+fn drive_interrupts_swipes_and_exclusively_owns_the_seat() {
+    use std::sync::Arc;
+    use wayai_core::{Command, DriveControl, request_blocking};
+    let compositor = support::compositor(320, 200);
+    let client = ClientProcess::launch(compositor.socket_name());
+    client.wait_until_ready();
+    let handle = compositor.handle();
+    let control = Arc::new(DriveControl::new(true));
+    let take =
+        || request_blocking(handle, |reply| Command::BeginDrive(control.clone(), reply)).unwrap();
+    let swipe = TouchGesture::swipe(
+        ScreenPoint::new(30, 30),
+        ScreenPoint::new(280, 60),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let drive = std::thread::scope(|scope| {
+        let gesture = scope.spawn(|| support::input(handle, InputAction::Touch(swipe)));
+        client.wait_for(|e| matches!(e, ClientEvent::TouchDown { .. }));
+        let drive = take().unwrap();
+        assert_eq!(gesture.join().unwrap(), Err(CommandError::InputInterrupted));
+        drive
+    });
+    assert!(take().is_none());
+    let tap = InputAction::Touch(TouchGesture::tap(ScreenPoint::new(42, 42)));
+    assert_eq!(
+        support::input(handle, tap.clone()),
+        Err(CommandError::PersonHasControls)
+    );
+    drop(drive);
+    support::input(handle, tap).unwrap();
+    client.wait_for(|e| matches!(e, ClientEvent::TouchUp { .. }));
+}
+
+#[test]
 fn a_swipe_moves_one_finger_from_start_to_end() {
     let compositor = support::compositor(320, 200);
     let client = ClientProcess::launch(compositor.socket_name());

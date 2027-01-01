@@ -52,8 +52,8 @@ pub struct ScreenshotParams {
     /// Only return this part of the screen. Image coordinates are then relative to the
     /// region's top-left corner: add x and y before clicking.
     pub region: Option<RegionParam>,
-    /// Draw the user's unread annotations over the screen (default true). Pass false for a
-    /// clean screenshot.
+    /// Draw unread annotations for the current app and screen size (default true).
+    /// Pass false for a screenshot without markup.
     pub annotations: Option<bool>,
 }
 

@@ -9,6 +9,7 @@
 
 mod encode;
 mod error;
+mod pending_call;
 mod reader;
 mod recorder;
 mod session;
@@ -18,7 +19,8 @@ mod timeline;
 
 pub use encode::jpeg;
 pub use error::RecordError;
-pub use reader::{checkpoint, frame, list, load};
+pub use pending_call::PendingCall;
+pub use reader::{checkpoint, frame, list, load, load_for_replay, metadata};
 pub use recorder::Recorder;
 pub use timeline::{
     AutoStopped, FrameEntry, RecordingMeta, RecordingSummary, Timeline, TimelineEvent,

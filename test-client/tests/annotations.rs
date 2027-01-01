@@ -212,6 +212,11 @@ async fn viewer_rejects_marks_outside_the_frame() {
 
     assert!(status.contains("422"), "{status} {body}");
     assert!(body.contains("outside the 64x48 frame"), "{body}");
+    let missing = json!({"frame": 999_999, "annotations": [
+        {"kind": "comment", "x": 1, "y": 2, "text": "missing"}
+    ]});
+    let (status, body) = post_batch(address, &missing).await;
+    assert!(status.contains("409") && body.contains("expired"));
     shutdown.cancel();
 }
 
@@ -247,6 +252,11 @@ async fn a_batch_keeps_the_frame_it_was_drawn_on() {
     assert!(status.contains("200"), "{status}");
 
     let client = support::mcp_client(format!("http://{address}/mcp")).await;
+    let live = call(&client, "screenshot", json!({})).await;
+    assert!(
+        !texts(&live).contains("drawn on it in red"),
+        "unrelated app"
+    );
     let read = call(&client, "annotations", json!({})).await;
     assert_eq!(
         png_pixel(&read, 0, 0),

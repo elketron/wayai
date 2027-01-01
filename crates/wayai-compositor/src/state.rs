@@ -10,7 +10,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::channel::Sender;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform};
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER, Transform};
 use smithay::wayland::compositor::CompositorState;
 use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState};
 use smithay::wayland::output::OutputManagerState;
@@ -22,7 +22,7 @@ use smithay::wayland::shm::ShmState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::X11Wm;
-use wayai_core::{AppId, Command, CommandError, MouseButton, Resolution};
+use wayai_core::{AppId, Command, CommandError, MouseButton, Resolution, ScreenFrame, ScreenPoint};
 
 use crate::CompositorError;
 use crate::apps::App;
@@ -85,11 +85,13 @@ pub struct State {
     pub touch: TouchHandle<Self>,
     pub keyboard: KeyboardHandle<Self>,
     pub keys: KeyLookup,
+    pub input: input::InputQueue,
     /// The generated keymap the agent keyboard is on, or `None` while it is on the layout.
     /// Switched back lazily; see `input::keyboard`.
     pub generated_keymap: Option<Vec<Keysym>>,
     /// Hidden until the agent first uses the pointer, so untouched screenshots show only apps.
     pub cursor_visible: bool,
+    last_frame: Option<(Option<ScreenPoint>, ScreenFrame)>,
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub popup_grabs: PopupGrabs,
@@ -165,8 +167,10 @@ impl State {
             touch,
             keyboard,
             keys,
+            input: input::InputQueue::default(),
             generated_keymap: None,
             cursor_visible: false,
+            last_frame: None,
             space,
             popups: PopupManager::default(),
             popup_grabs: PopupGrabs::default(),
@@ -194,14 +198,18 @@ impl State {
     pub fn handle_command(&mut self, command: Command) {
         match command {
             Command::Screenshot(reply) => {
-                let cursor = self.cursor_visible.then(|| self.pointer.current_location());
-                // The requester may have given up waiting; that is not our problem.
-                let _ = reply.send(self.screenshot(cursor));
+                let _ = reply.send(self.snapshot(true).map(|frame| frame.image));
             }
             Command::CleanScreenshot(reply) => {
-                let _ = reply.send(self.screenshot(None));
+                let _ = reply.send(self.snapshot(false).map(|frame| frame.clean));
             }
-            Command::Input(action, reply) => input::apply(self, action, reply),
+            Command::Snapshot { cursor, reply } => {
+                let _ = reply.send(self.snapshot(cursor));
+            }
+            Command::Input(action, reply) => input::enqueue(self, action, reply),
+            Command::BeginDrive(control, reply) => {
+                let _ = reply.send(Ok(input::begin_drive(self, &control)));
+            }
             Command::PersonInput(event, reply) => {
                 let _ = reply.send(input::apply_person(self, event));
             }
@@ -226,6 +234,21 @@ impl State {
             } => {
                 let _ = reply.send(apps::commands::set_resolution(self, app, resolution));
             }
+            Command::Fit {
+                app,
+                resolution,
+                control,
+                driving,
+                reply,
+            } => {
+                let allowed = control.can_resize(driving)
+                    && self.windows.visible().and_then(window_stack::app_of) == Some(app)
+                    && self.screen_app() == Some(app)
+                    && self.resolution != resolution.get();
+                let resized =
+                    allowed.then(|| apps::commands::set_resolution(self, Some(app), resolution));
+                let _ = reply.send(resized.transpose());
+            }
             Command::FrameStats(app, reply) => {
                 let _ = reply.send(telemetry::frame_stats(self, app));
             }
@@ -235,14 +258,32 @@ impl State {
         }
     }
 
-    /// The output's pixels, with the agent cursor at `cursor` if given.
-    fn screenshot(
-        &mut self,
-        cursor: Option<Point<f64, Logical>>,
-    ) -> Result<wayai_core::Screenshot, CommandError> {
-        self.renderer
-            .screenshot(&self.space, &self.output, cursor)
-            .map_err(|err| CommandError::Render(err.to_string()))
+    fn snapshot(&mut self, cursor: bool) -> Result<ScreenFrame, CommandError> {
+        let clean = self
+            .renderer
+            .screenshot(&self.space, &self.output)
+            .map_err(|err| CommandError::Render(err.to_string()))?;
+        let app = self.windows.visible().and_then(window_stack::app_of);
+        let tip = (cursor && self.cursor_visible).then(|| {
+            let p = self.pointer.current_location().to_i32_round::<i32>();
+            ScreenPoint::new(p.x.cast_unsigned(), p.y.cast_unsigned())
+        });
+        if let Some((old_tip, frame)) = &self.last_frame
+            && *old_tip == tip
+            && frame.app == app
+            && std::ptr::eq(frame.clean.rgba(), clean.rgba())
+        {
+            return Ok(frame.clone());
+        }
+        let frame = ScreenFrame {
+            sequence: self.last_frame.as_ref().map_or(1, |(_, f)| f.sequence + 1),
+            captured_at: Instant::now(),
+            app,
+            image: tip.map_or_else(|| clean.clone(), |point| clean.with_cursor(point)),
+            clean,
+        };
+        self.last_frame = Some((tip, frame.clone()));
+        Ok(frame)
     }
 
     pub fn stop(&self) {
@@ -263,13 +304,14 @@ impl State {
             self.space.map_element(window.clone(), (0, 0), true);
         }
         if visible != self.shown {
+            input::cancel(self, CommandError::ScreenChanged);
             self.shown.clone_from(&visible);
             self.visible_since = Instant::now();
         }
-        for overlay in self.windows.overlays().to_vec() {
+        for overlay in self.windows.visible_overlays() {
             let location = overlay.x11_surface().map(|x11| x11.geometry().loc);
             self.space
-                .map_element(overlay, location.unwrap_or_default(), false);
+                .map_element(overlay.clone(), location.unwrap_or_default(), false);
         }
 
         let app = visible.as_ref().and_then(window_stack::app_of);
@@ -348,6 +390,7 @@ impl State {
         if resolution == self.resolution {
             return;
         }
+        input::cancel(self, CommandError::ScreenChanged);
         let mode = output_mode(resolution);
         self.output
             .change_current_state(Some(mode), None, None, None);
@@ -376,7 +419,7 @@ impl State {
         };
         let output = self.output.clone();
         let now = self.started.elapsed();
-        for window in std::iter::once(window).chain(self.windows.overlays()) {
+        for window in std::iter::once(window).chain(self.windows.visible_overlays()) {
             window.send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())
             });
